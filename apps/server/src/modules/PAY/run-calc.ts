@@ -460,6 +460,11 @@ export interface RunRequest {
   loanOverrides?: Map<string, LoanOverride>;
   /** Other deductions typed on the run, in the order typed. */
   deductions?: OtherDeduction[];
+  /**
+   * Cash advances given after the period's last day, picked to be deducted on this run (the owner's request, Dec 2026).
+   * With any picked, the other advances given after that day wait for the next payroll.
+   */
+  lateAdvances?: ReadonlySet<string>;
   /** The year-end tax adjustment of every employee in the run, instead of the period's table (a period ending in December). */
   yearEnd?: boolean;
   /** Pay every employee's unused SIL days of the year in cash (a period ending in December). */
@@ -591,7 +596,9 @@ export function workOut(db: Db, q: RunRequest): { employees: RunEmployee[]; note
       });
     }
     const loanCents = loans.reduce((s, l) => s + l.amountCents, 0);
-    const plan = advanceSchedule(db, e.id, q.payDate);
+    // Advances given after the period wait for the next payroll unless picked (with any picked: the run is then dated on
+    // or after them). A final pay takes all that is owed.
+    const plan = advanceSchedule(db, e.id, q.payDate, q.lateAdvances?.size && !final ? { after: q.periodEnd, keep: q.lateAdvances } : undefined);
     const override = q.caOverrides.get(e.id);
     // A final pay deducts all that is owed, down to nothing left of the pay (the minimum net pay is for pay between
     // paydays); the tax refund is not used (pay_run_employees.net_cents, before the refund, stays at least zero).

@@ -103,18 +103,25 @@ export function appliedRepayments(db: Db, advanceId: string, asOf?: string): { i
  * A payroll passes its date (PAY-1: the period's last day, maybe before today): advances given after it are not deducted
  * yet, and what is owed is the lowest balance from that day on, so 1210 never goes negative on any day.
  * Repayments and write-offs come along with the balance after each (the employee's cash advance view).
+ * `leaveOut` (a payroll with advances picked after its period, the owner's request, Dec 2026): the advances dated after
+ * `after` and not in `keep` wait for the next payroll; what is unpaid of them is not deducted now.
  */
 export function advanceSchedule(
-  db: Db, employeeId: string, asOf?: string,
+  db: Db, employeeId: string, asOf?: string, leaveOut?: { after: string; keep: ReadonlySet<string> },
 ): { outstandingCents: number; installmentCents: number; open: OpenAdvance[]; settlements: Settlement[] } {
-  const outstanding = asOf ? owedFrom(db, employeeId, asOf) : caBalance(db, employeeId);
-  const advances = db
+  const all = db
     .prepare(
-      `SELECT c.document_id AS documentId, d.number, c.amount_cents AS amountCents, c.installment_cents AS installmentCents
+      `SELECT c.document_id AS documentId, d.number, c.amount_cents AS amountCents, c.installment_cents AS installmentCents, d.business_date AS businessDate
        FROM ca_advances c JOIN documents d ON d.id = c.document_id WHERE c.employee_id = @e AND d.status = 'posted' AND (@asOf IS NULL OR d.business_date <= @asOf)
        ORDER BY d.posted_at DESC, d.number DESC`,
     )
-    .all({ e: employeeId, asOf: asOf ?? null }) as Omit<OpenAdvance, 'openCents'>[];
+    .all({ e: employeeId, asOf: asOf ?? null }) as (Omit<OpenAdvance, 'openCents'> & { businessDate: string })[];
+  const unpaidOf = (a: { documentId: string; amountCents: number }) => a.amountCents - appliedRepayments(db, a.documentId).reduce((sum, r) => sum + r.amountCents, 0);
+  const waits = (a: { documentId: string; businessDate: string }) => !!leaveOut && a.businessDate > leaveOut.after && !leaveOut.keep.has(a.documentId);
+  const waiting = all.filter(waits).reduce((s, a) => s + Math.max(0, unpaidOf(a)), 0);
+  const owed = asOf ? owedFrom(db, employeeId, asOf) : caBalance(db, employeeId);
+  const outstanding = waiting > 0 ? Math.max(0, owed - waiting) : owed;
+  const advances = all.filter((a) => !waits(a)).map(({ businessDate: _, ...a }) => a);
   const open: OpenAdvance[] = [];
   let left = outstanding;
   for (const a of advances) {
@@ -122,7 +129,7 @@ export function advanceSchedule(
     // A repayment applied to this advance pays it (the owner's request, Nov 2026): paid in full, it is no longer
     // deducted. The rest of the balance stays on the other advances, newest first. A repayment dated after a payroll
     // made later counts too, as it does in what is owed (owedFrom: the lowest balance from that day on).
-    const unpaid = a.amountCents - appliedRepayments(db, a.documentId).reduce((sum, r) => sum + r.amountCents, 0);
+    const unpaid = unpaidOf(a);
     if (unpaid <= 0) continue;
     const openCents = Math.min(unpaid, left);
     open.push({ ...a, openCents });
@@ -130,6 +137,31 @@ export function advanceSchedule(
   }
   const planned = open.reduce((s, a) => s + a.installmentCents, 0);
   return { outstandingCents: outstanding, installmentCents: Math.min(planned, Math.max(0, outstanding)), open, settlements: settlements(db, employeeId, asOf) };
+}
+
+/** One cash advance: its employee, number, date and whether it stands (a payroll picking it checks these). */
+export function advanceOf(db: Db, documentId: string): { employeeId: string; number: string; businessDate: string; posted: boolean } | undefined {
+  const r = db
+    .prepare(`SELECT c.employee_id AS employeeId, d.number, d.business_date AS businessDate, d.status FROM ca_advances c JOIN documents d ON d.id = c.document_id WHERE c.document_id = ?`)
+    .get(documentId) as { employeeId: string; number: string; businessDate: string; status: string } | undefined;
+  return r && { employeeId: r.employeeId, number: r.number, businessDate: r.businessDate, posted: r.status === 'posted' };
+}
+
+/**
+ * Cash advances given after a day and up to another, not paid back yet (the owner's request, Dec 2026: a payroll may
+ * pick them, although they came after its period ended), oldest first.
+ */
+export function advancesBetween(db: Db, after: string, until: string): { documentId: string; number: string; employeeId: string; employeeName: string; businessDate: string; amountCents: number; installmentCents: number; unpaidCents: number }[] {
+  const rows = db
+    .prepare(
+      `SELECT c.document_id AS documentId, d.number, c.employee_id AS employeeId, c.employee_name AS employeeName, d.business_date AS businessDate, c.amount_cents AS amountCents,
+         c.installment_cents AS installmentCents FROM ca_advances c JOIN documents d ON d.id = c.document_id
+       WHERE d.status = 'posted' AND d.business_date > ? AND d.business_date <= ? ORDER BY d.business_date, d.number`,
+    )
+    .all(after, until) as Omit<ReturnType<typeof advancesBetween>[number], 'unpaidCents'>[];
+  return rows
+    .map((a) => ({ ...a, employeeName: employee(db, a.employeeId)?.name ?? a.employeeName, unpaidCents: Math.min(a.amountCents - appliedRepayments(db, a.documentId).reduce((s, r) => s + r.amountCents, 0), caBalance(db, a.employeeId)) }))
+    .filter((a) => a.unpaidCents > 0);
 }
 
 /** A damage or loss charge still owed by an employee (CA ca_charges): what is left (GL 1290, by the charge) and its instalment. */

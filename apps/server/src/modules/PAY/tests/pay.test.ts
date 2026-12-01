@@ -281,6 +281,36 @@ describe('PAY-1: a run is dated the last day of its period once that has passed,
     expect(advanceSchedule(w.db, ana).outstandingCents).toBe(200_000); // deducted from the next payroll
     expect(runInvariants(w.db).filter((r) => !r.ok)).toEqual([]);
   });
+
+  it('a cash advance given after the period ends can be picked: deducted on that payroll, dated the day it was given', async () => {
+    // The owner's request, Dec 2026: tick an advance given after the period to deduct it now, not on the next payroll.
+    const w = await world('2026-09-15');
+    const ana = w.person('Ana Tahi', { payType: 'daily', payGroup: 'SEMI_DAILY', dailyRateCents: 55_000, isMwe: true });
+    const ben = w.person('Ben Tahi', { payType: 'daily', payGroup: 'SEMI_DAILY', dailyRateCents: 55_000, isMwe: true });
+    const days = ['01', '02', '03', '04', '05', '07', '08', '09', '10', '11', '12', '14', '15'];
+    w.attend([ana, ben].flatMap((id) => days.map((d) => ({ employeeId: id, date: `2026-09-${d}`, status: 'present' }))));
+    w.at('2026-09-17');
+    const a = w.record(advanceDoc, { employeeId: ana, cashPlaceId: cashPlaceId(w.db, '1101'), amountCents: 200_000, installmentCents: 100_000 });
+    const b = w.record(advanceDoc, { employeeId: ben, cashPlaceId: cashPlaceId(w.db, '1101'), amountCents: 60_000, installmentCents: 30_000 });
+    w.at('2026-10-01');
+    const c = w.record(advanceDoc, { employeeId: ben, cashPlaceId: cashPlaceId(w.db, '1101'), amountCents: 40_000, installmentCents: 40_000 });
+    const input = { payGroup: 'SEMI_DAILY' as const, periodStart: '2026-09-01' };
+    // Dated the period's last day, the advance came later: the run must be dated on or after it, in the same month.
+    expect(codes(w.preview(runDoc, { ...input, lateAdvances: [a.id] }, '2026-09-15').issues)).toEqual(['LATE_ADVANCE_DATE']);
+    expect(codes(w.preview(runDoc, { ...input, lateAdvances: [c.id] }, '2026-10-01').issues)).toContain('LATE_ADVANCE_MONTH');
+    expect(codes(w.preview(runDoc, { ...input, lateAdvances: ['no-such-advance'] }, '2026-09-17').issues)).toEqual(['LATE_ADVANCE']);
+
+    const run = w.recordOn(runDoc, { ...input, lateAdvances: [a.id] }, '2026-09-17');
+    const paid = runDoc.load(w.db, run.id);
+    expect(paid.lateAdvances).toEqual([a.id]);
+    // Ana's is deducted by its plan; Ben's, given the same day but not ticked, waits for the next payroll.
+    expect(paid.employees.find((e) => e.employeeId === ana)!.caCents).toBe(100_000);
+    expect(paid.employees.find((e) => e.employeeId === ben)!.caCents).toBe(0);
+    expect(advanceSchedule(w.db, ana).outstandingCents).toBe(100_000);
+    expect(advanceSchedule(w.db, ben).outstandingCents).toBe(100_000);
+    expect(b.id).not.toBe(a.id);
+    expect(runInvariants(w.db).filter((r) => !r.ok)).toEqual([]);
+  });
 });
 
 describe('audit codex2-independent-01: run warnings CONTRIB_OFF and REPEAT_PIECES (B2-F6, B2-F3)', () => {
