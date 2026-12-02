@@ -150,19 +150,24 @@ export function RowMenu({ label, items }: { label: string; items: { label: strin
  * `amountHead`: the Amount column's own name (a request's Estimate), or null for none (a receiving report moves no money).
  * `source`, `columns`, `detail` and `searchHint`: a module's own rows, its columns after Amount, a line under a row's
  * summary (why a search found it) and what its search reads. `others`: other document types whose New form and documents
- * open over this list (a job order's payment, invoice and release), with what shows them.
+ * open over this list (a job order's payment, invoice and release), with what shows them. `flag`: the list's own on/off
+ * filter beside the status buttons (the job orders' Unpaid balance), sent as `flag=1` to its `source`.
  */
-export function DocList({ type, notice, pageSize, showOlder = false, form, view, opened, noEdit, rowActions, formTitled, formSize = 'full', source, columns = [], detail, searchHint, others, searchTools, summary, summaryHead = 'What', head, amountHead = 'Amount' }: {
+export function DocList({ type, notice, pageSize, showOlder = false, form, view, opened, noEdit, rowActions, formTitled, formSize = 'full', source, columns = [], detail, searchHint, others, searchTools, summary, summaryHead = 'What', head, amountHead = 'Amount', flag }: {
   summary?: (r: DocHeader) => ReactNode; summaryHead?: string; head?: ReactNode; amountHead?: string | null;
   type: DocTypeInfo; notice?: string; pageSize?: number; showOlder?: boolean; form?: ListForm; view?: ListView; opened?: Opened; noEdit?: boolean; rowActions?: (r: DocHeader) => ReactNode; formTitled?: boolean; formSize?: 'full' | 'screen';
   source?: ListSource; columns?: ListColumn[]; detail?: (r: DocHeader) => ReactNode; searchHint?: string;
+  flag?: { label: string; title: string };
   /** Beside the search box (the job orders' Scan QR): given a way to search for words at once. */
   searchTools?: (search: (q: string) => void) => ReactNode;
   others?: { types: readonly string[]; title: (typeKey: string) => string; render: (p: { typeKey: string; docId?: string; recorded: boolean; refresh: () => void }) => ReactNode };
 }) {
   const [status, setStatus] = useState('');
   const [typed, setTyped] = useState({ q: '', from: '', to: '' });
-  const [filters, setFilters] = useState(typed);
+  const [applied, setApplied] = useState(typed);
+  const [flagOn, setFlagOn] = useState(false);
+  const filters: DocListFilters = flag && flagOn ? { ...applied, flag: '1' } : applied;
+  const setFilters = setApplied;
   const key = JSON.stringify([type.key, status, filters]);
   const [loaded, setLoaded] = useState<ListState>(() => waiting(key));
   const state = loaded.key === key ? loaded : waiting(key);
@@ -232,9 +237,9 @@ export function DocList({ type, notice, pageSize, showOlder = false, form, view,
     if (type.canCreate) void api.drafts(type.key).then((ds) => { if (active) setDrafts(ds); }, (e: Error) => { if (active) fail(e); });
     return () => { active = false; };
   }, [type.key, type.canCreate, draftRetry]);
-  const clear = () => { setTyped({ q: '', from: '', to: '' }); setFilters({ q: '', from: '', to: '' }); setStatus(''); };
-  const filtered = !!(filters.q || filters.from || filters.to || status);
-  const pending = JSON.stringify(typed) !== JSON.stringify(filters);
+  const clear = () => { setTyped({ q: '', from: '', to: '' }); setFilters({ q: '', from: '', to: '' }); setStatus(''); setFlagOn(false); };
+  const filtered = !!(filters.q || filters.from || filters.to || status || filters.flag);
+  const pending = JSON.stringify(typed) !== JSON.stringify(applied);
 
   const goTo = (n: number) => {
     const before = n > pageNo ? rows.at(-1)?.postedAt : starts[n];
@@ -322,6 +327,7 @@ export function DocList({ type, notice, pageSize, showOlder = false, form, view,
       )}
       {/* The status buttons on the left; the search, its dates and the Search button on the right, in half the page. */}
       <div className="flex flex-col-reverse gap-3 rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-200/70 xl:flex-row xl:items-end xl:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
         <div className="flex w-fit flex-wrap gap-1 rounded-lg bg-slate-100 p-1">
           {FILTERS.map(([v, label]) => (
             <button key={v} type="button" aria-pressed={status === v} onClick={() => setStatus(v)}
@@ -330,8 +336,15 @@ export function DocList({ type, notice, pageSize, showOlder = false, form, view,
             </button>
           ))}
         </div>
+        {flag && (
+          <button type="button" aria-pressed={flagOn} title={flag.title} onClick={() => setFlagOn(!flagOn)}
+            className={`rounded-lg px-3 py-2 text-sm font-medium ring-1 transition-colors ${flagOn ? 'bg-amber-50 text-amber-800 ring-amber-300' : 'bg-white text-slate-600 ring-slate-200 hover:text-slate-900'}`}>
+            {flag.label}
+          </button>
+        )}
+        </div>
         {/* The search, its dates and the button on one line (they wrap on a phone). */}
-        <form className="w-full space-y-1 xl:w-2/3" onSubmit={(e) => { e.preventDefault(); const next = { ...typed, q: typed.q.trim() }; setTyped(next); if (JSON.stringify(next) === JSON.stringify(filters)) void load(); else setFilters(next); }}>
+        <form className="w-full space-y-1 xl:w-2/3" onSubmit={(e) => { e.preventDefault(); const next = { ...typed, q: typed.q.trim() }; setTyped(next); if (JSON.stringify(next) === JSON.stringify(applied)) void load(); else setFilters(next); }}>
           <div className="flex flex-wrap items-end gap-2 sm:flex-nowrap">
             <div className="basis-full sm:min-w-40 sm:flex-1 sm:basis-auto"><Field label="Search records"><input type="search" maxLength={100} className={inputClass} placeholder={searchHint ?? "Number, customer, supplier or words in the summary"} value={typed.q} onChange={(e) => setTyped({ ...typed, q: e.target.value })} /></Field></div>
             <div className="flex-1 sm:w-36 sm:flex-none sm:shrink-0"><Field label="From date"><input type="date" className={inputClass} value={typed.from} onChange={(e) => setTyped({ ...typed, from: e.target.value })} /></Field></div>
