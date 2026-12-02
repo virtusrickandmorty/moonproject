@@ -55,7 +55,7 @@ export function documentRoutes(app: FastifyInstance, deps: AppDeps): void {
   };
   const actorOf = (req: FastifyRequest): Actor => {
     const u = currentUser(req);
-    return { userId: u.userId, permissions: u.permissions };
+    return { userId: u.userId, permissions: u.permissions, roles: new Set(u.roles), stepUpAt: u.stepUpAt };
   };
 
   /** Same Idempotency-Key -> same response, one document (N-02). */

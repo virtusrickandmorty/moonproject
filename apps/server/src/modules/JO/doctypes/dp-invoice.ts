@@ -10,6 +10,9 @@
  * invoiced of the job order. Its amounts are kept in col_deposit_vat (the downpayment held, NET_dp in 2201).
  * Cancel: the mirror, then settleJobOrder (D6): a downpayment already paid becomes money held for the job order again,
  * Dr 1201 / Cr 2201. Refused while a release invoice or a forfeit took it out of 2201: cancel that first.
+ * Recorded again (the owner's request, Dec 2026): a downpayment invoice cancelled because it was typed in wrong, its paper
+ * invoice still standing, is recorded again with `againOf`: the same booklet number and job order, the amount on the
+ * paper, and a note saying why. Once per cancelled record, by the accountant with their password typed again.
  */
 import { z } from 'zod';
 import fc from 'fast-check';
@@ -20,6 +23,7 @@ import { settingAt } from '../../../engine/settings.ts';
 import { MODE_WORDS, depositModeOn, dpHeld, dpTakenBy, lockedMode, modeKeptIssue, recordDepositVat, settleJobOrder, vatRow } from '../../COL/public.ts';
 import { bookletIssue } from '../../TAX/public.ts';
 import { invoiceNumberUsedBy, invoicedCents, isAbandoned, jobOrderRef, jobOrdersOf, joLedger } from '../public.ts';
+import { againGuard } from './again.ts';
 import { MAX_CENTS } from './job-order.ts';
 
 export const dpInvoiceInput = z
@@ -29,6 +33,8 @@ export const dpInvoiceInput = z
     invoiceNumber: z.string().trim().regex(/^0*[1-9]\d{0,11}$/, 'Type the number printed on the invoice (digits only).'),
     amountCents: z.number().int().positive().max(MAX_CENTS), // the downpayment, VAT-inclusive
     note: z.string().trim().min(1).max(500).optional(),
+    // The cancelled downpayment invoice this one records again, with its booklet number (typed in wrong).
+    againOf: z.uuid().optional(),
   })
   .strict();
 export type DpInvoiceInput = z.infer<typeof dpInvoiceInput>;
@@ -45,20 +51,36 @@ export interface DpInvoice extends DpInvoiceInput {
   /** The job order's downpayment VAT mode on the invoice date: only C takes a downpayment invoice. */
   mode: 'A' | 'B' | 'C';
   totalCents: number;
+  /** The cancelled downpayment invoice this one records again, by number. */
+  againOfNumber?: string;
+  /** On a cancelled one: the downpayment invoice that recorded it again, if any. */
+  againBy?: { id: string; number: string };
 }
 
-/** The downpayment invoice that used a booklet number, cancelled ones included (invoice numbers are shared, D7). */
-export function dpInvoiceUsedBy(db: Db, invoiceNumber: string): { number: string; status: string } | undefined {
+/** The downpayment invoice that used a booklet number, cancelled ones included (invoice numbers are shared, D7): the recorded one, else the latest. */
+export function dpInvoiceUsedBy(db: Db, invoiceNumber: string): { id: string; number: string; status: string } | undefined {
   return db
-    .prepare(`SELECT d.number, d.status FROM jo_dp_invoices i JOIN documents d ON d.id = i.document_id WHERE CAST(i.invoice_number AS INTEGER) = CAST(? AS INTEGER)`)
-    .get(invoiceNumber) as { number: string; status: string } | undefined;
+    .prepare(`SELECT d.id, d.number, d.status FROM jo_dp_invoices i JOIN documents d ON d.id = i.document_id WHERE CAST(i.invoice_number AS INTEGER) = CAST(? AS INTEGER)
+              ORDER BY d.status = 'posted' DESC, d.posted_at DESC LIMIT 1`)
+    .get(invoiceNumber) as { id: string; number: string; status: string } | undefined;
 }
 
 export function dpInvoiceNumbersBetween(db: Db, from: number, to: number): { n: number; number: string; status: 'posted' | 'cancelled' }[] {
-  return db
+  const rows = db
     .prepare(`SELECT CAST(i.invoice_number AS INTEGER) AS n, d.number, d.status FROM jo_dp_invoices i JOIN documents d ON d.id = i.document_id
-              WHERE CAST(i.invoice_number AS INTEGER) BETWEEN ? AND ?`)
+              WHERE CAST(i.invoice_number AS INTEGER) BETWEEN ? AND ? ORDER BY d.status = 'posted' DESC, d.posted_at DESC`)
     .all(from, to) as { n: number; number: string; status: 'posted' | 'cancelled' }[];
+  // A number recorded again counts once: as its recorded downpayment invoice, or its latest cancelled one.
+  const seen = new Set<number>();
+  return rows.filter((r) => !seen.has(r.n) && !!seen.add(r.n));
+}
+
+/** A downpayment invoice to record again: its number, status, booklet number, job order, and the one that already did, if any. */
+export function cancelledDpInvoice(db: Db, id: string) {
+  return db.prepare(`SELECT d.number, d.status, i.invoice_number AS invoiceNumber, i.job_order_id AS jobOrderId,
+      (SELECT n.number FROM jo_dp_invoices a JOIN documents n ON n.id = a.document_id WHERE a.again_of = d.id) AS againBy
+    FROM documents d JOIN jo_dp_invoices i ON i.document_id = d.id WHERE d.id = ?`).get(id) as
+    { number: string; status: string; invoiceNumber: string; jobOrderId: string; againBy: string | null } | undefined;
 }
 
 export const dpInvoiceDoc: DocTypeDef<DpInvoiceInput, DpInvoice> = {
@@ -88,6 +110,7 @@ export const dpInvoiceDoc: DocTypeDef<DpInvoiceInput, DpInvoice> = {
       depositAppliedCents: jo ? Math.max(0, Math.min(joLedger(ctx.db, jo.id).depositsHeldCents, input.amountCents)) : 0,
       mode: jo ? depositModeOn(ctx.db, jo.id, ctx.businessDate).mode : settingAt(ctx.db, 'sales.deposit_vat_mode', ctx.businessDate),
       totalCents: input.amountCents,
+      ...(input.againOf ? { againOfNumber: cancelledDpInvoice(ctx.db, input.againOf)?.number ?? '?' } : {}),
     };
   },
 
@@ -112,8 +135,22 @@ export const dpInvoiceDoc: DocTypeDef<DpInvoiceInput, DpInvoice> = {
     if (doc.amountCents > notInvoicedCents) {
       error('amountCents', 'OVER_ORDER', notInvoicedCents > 0 ? `${jo.number} has ${formatPeso(notInvoicedCents)} not yet invoiced. Invoice at most that.` : `${jo.number} is fully invoiced.`);
     }
+    // Recorded again (typed in wrong, the paper invoice still standing): the same booklet number and job order, with a reason.
+    const again = doc.againOf ? cancelledDpInvoice(ctx.db, doc.againOf) : undefined;
+    if (doc.againOf) {
+      if (!again) error('againOf', 'AGAIN_NOT_FOUND', 'The cancelled downpayment invoice to record again was not found.');
+      else if (again.status !== 'cancelled') error('againOf', 'AGAIN_NOT_CANCELLED', `${again.number} is not cancelled, so there is nothing to record again.`);
+      else if (again.againBy) error('againOf', 'AGAIN_DONE', `${again.number} was already recorded again as ${again.againBy}.`);
+      else {
+        if (Number(again.invoiceNumber) !== Number(doc.invoiceNumber)) error('invoiceNumber', 'AGAIN_NUMBER', `Recording ${again.number} again keeps its invoice no. ${again.invoiceNumber}.`);
+        if (again.jobOrderId !== doc.jobOrderId) error('jobOrderId', 'AGAIN_JOB_ORDER', `Recording ${again.number} again keeps its job order.`);
+      }
+      if (!doc.note) error('note', 'AGAIN_NOTE', 'Say why the downpayment invoice is recorded again, like "wrong amount typed".');
+      againGuard(ctx).forEach((x) => issues.push(x));
+    }
     const used = invoiceNumberUsedBy(ctx.db, doc.invoiceNumber);
-    if (used) {
+    const restoring = !!again && again.status === 'cancelled' && !again.againBy && used?.id === doc.againOf;
+    if (used && !restoring) {
       const how = used.status === 'cancelled' ? ' (cancelled)' : '';
       error('invoiceNumber', 'INVOICE_USED', `Invoice no. ${doc.invoiceNumber} is already used on ${used.number}${how}. Each invoice number is used once: write this downpayment on a new invoice and keep all copies of a spoiled one.`);
     }
@@ -124,9 +161,9 @@ export const dpInvoiceDoc: DocTypeDef<DpInvoiceInput, DpInvoice> = {
 
   persist(db, doc, h) {
     db.prepare(
-      `INSERT INTO jo_dp_invoices (document_id, job_order_id, customer_id, customer_name, invoice_number, vat_rate_bp, gross_cents, vat_cents, deposit_applied_cents, note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(h.documentId, doc.jobOrderId, doc.customerId, doc.customerName, doc.invoiceNumber, doc.vatRateBp, doc.amountCents, doc.vatCents, doc.depositAppliedCents, doc.note ?? null);
+      `INSERT INTO jo_dp_invoices (document_id, job_order_id, customer_id, customer_name, invoice_number, vat_rate_bp, gross_cents, vat_cents, deposit_applied_cents, note, again_of)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(h.documentId, doc.jobOrderId, doc.customerId, doc.customerName, doc.invoiceNumber, doc.vatRateBp, doc.amountCents, doc.vatCents, doc.depositAppliedCents, doc.note ?? null, doc.againOf ?? null);
     recordDepositVat(db, h.documentId, 'original', [
       vatRow({
         jobOrderId: doc.jobOrderId, customerId: doc.customerId, mode: 'C', depositCents: -doc.depositAppliedCents,
@@ -167,15 +204,19 @@ export const dpInvoiceDoc: DocTypeDef<DpInvoiceInput, DpInvoice> = {
     const r = db
       .prepare(
         `SELECT job_order_id AS jobOrderId, customer_id AS customerId, customer_name AS customerName, invoice_number AS invoiceNumber, vat_rate_bp AS vatRateBp,
-           gross_cents AS amountCents, vat_cents AS vatCents, deposit_applied_cents AS depositAppliedCents, note
+           gross_cents AS amountCents, vat_cents AS vatCents, deposit_applied_cents AS depositAppliedCents, note, again_of AS againOf
          FROM jo_dp_invoices WHERE document_id = ?`,
       )
-      .get(documentId) as (Omit<DpInvoice, 'note'> & { note: string | null }) | undefined;
+      .get(documentId) as (Omit<DpInvoice, 'note' | 'againOf'> & { note: string | null; againOf: string | null }) | undefined;
     if (!r) throw new Error(`Downpayment invoice ${documentId} not found`);
-    const { note, ...rest } = r;
+    const { note, againOf, ...rest } = r;
+    const againBy = db.prepare('SELECT d.id, d.number FROM jo_dp_invoices a JOIN documents d ON d.id = a.document_id WHERE a.again_of = ?')
+      .get(documentId) as { id: string; number: string } | undefined;
     return {
       ...rest,
       ...(note ? { note } : {}),
+      ...(againOf ? { againOf, againOfNumber: cancelledDpInvoice(db, againOf)?.number ?? '?' } : {}),
+      ...(againBy ? { againBy } : {}),
       jobOrderNumber: jobOrderRef(db, r.jobOrderId)?.number ?? '?',
       vatableSalesCents: r.amountCents - r.vatCents,
       mode: 'C',
@@ -187,7 +228,8 @@ export const dpInvoiceDoc: DocTypeDef<DpInvoiceInput, DpInvoice> = {
 
   summary(doc) {
     const applied = doc.depositAppliedCents > 0 ? ` ${formatPeso(doc.depositAppliedCents)} already paid is applied; ${formatPeso(doc.amountCents - doc.depositAppliedCents)} is left to collect.` : '';
-    return `This will record downpayment invoice no. ${doc.invoiceNumber} to ${doc.customerName} for ${doc.jobOrderNumber}: ${formatPeso(doc.amountCents)} (VATable sales ${formatPeso(doc.vatableSalesCents)}, VAT ${formatPeso(doc.vatCents)}). The release invoice takes it into sales.${applied}`;
+    const again = doc.againOfNumber ? ` It records ${doc.againOfNumber} again, typed in wrong.` : '';
+    return `This will record downpayment invoice no. ${doc.invoiceNumber} to ${doc.customerName} for ${doc.jobOrderNumber}: ${formatPeso(doc.amountCents)} (VATable sales ${formatPeso(doc.vatableSalesCents)}, VAT ${formatPeso(doc.vatCents)}). The release invoice takes it into sales.${applied}${again}`;
   },
 
   arbitrary(db) {

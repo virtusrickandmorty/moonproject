@@ -9,10 +9,14 @@ import { appendAudit, lastAuditAt } from '../audit.ts';
 import { ensureSeries, allocateNumber } from '../numbering.ts';
 import { postJournal, resolveDraft, reverseJournalOf } from '../ledger/post.ts';
 import type { DependentsFn, DocContext, DocTypeDef, NoticeFn, NoticeTarget, Registry } from './registry.ts';
+import { STEP_UP_WINDOW_MS } from '../security/sessions.ts';
 
 export interface Actor {
   userId: string;
   permissions: ReadonlySet<string>;
+  /** The user's roles, and when they last gave their password again (step-up), for a doc type that asks for these. */
+  roles?: ReadonlySet<string>;
+  stepUpAt?: string | null;
 }
 
 export interface EngineEnv {
@@ -45,6 +49,8 @@ function context(env: EngineEnv, actor: Actor, businessDate?: string, replacesId
     at: stamp(env.clock),
     userId: actor.userId,
     can: (p) => actor.permissions.has(p),
+    roles: actor.roles ?? new Set(),
+    steppedUp: !!actor.stepUpAt && env.clock.now().getTime() - new Date(actor.stepUpAt).getTime() <= STEP_UP_WINDOW_MS,
     ...(replacesId ? { replacesId } : {}),
     ...(env.checkFlow ? { checkFlow: true } : {}),
   };

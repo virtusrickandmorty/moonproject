@@ -227,21 +227,22 @@ function ToJobOrder({ d }: { d: DocDetail }) {
 /** A recorded release is corrected by cancelling it and releasing again (its pieces and invoice depend on it). */
 export const releaseView: ViewParts = { noEdit: true, extra: (d) => <><ToJobOrder d={d} /><ReleaseReceived d={d} /></> };
 /**
- * A cancelled invoice record, its paper invoice still standing (cancelled by mistake): the way to record it again with the
- * same number, for someone who may cancel invoices; or the record that already did (the owner's request, Nov 2026).
+ * A cancelled invoice record or downpayment invoice, its paper invoice still standing (cancelled by mistake, or typed in
+ * wrong): the way to record it again with the same number, for the accountant only (the owner's request, Dec 2026); or
+ * the record that already did (the owner's request, Nov 2026).
  */
-function RecordAgain({ d }: { d: DocDetail }) {
+function RecordAgain({ d, typeKey }: { d: DocDetail; typeKey: 'jo.invoice_record' | 'jo.dp_invoice' }) {
   const doc = d.doc as { againBy?: { id: string; number: string }; againOf?: string; againOfNumber?: string } | undefined;
   const [can, setCan] = useState(false);
-  useEffect(() => void api.docTypes().then((ts) => setCan(!!ts.find((t) => t.key === 'jo.invoice_record')?.canCancel), () => undefined), []);
+  useEffect(() => void api.me().then((m) => setCan(m.roles.includes('accountant')), () => undefined), []);
   // A record that itself records one again, cancelled in turn, can be recorded again too (the owner's case, Nov 2026).
-  const of = doc?.againOf ? <Link to={docPath('jo.invoice_record', `/${doc.againOf}`)} className={action}>Records {doc.againOfNumber} again</Link> : null;
+  const of = doc?.againOf ? <Link to={docPath(typeKey, `/${doc.againOf}`)} className={action}>Records {doc.againOfNumber} again</Link> : null;
   const next = d.header.status !== 'cancelled' || d.header.replacedById ? null
-    : doc?.againBy ? <Link to={docPath('jo.invoice_record', `/${doc.againBy.id}`)} className={action}>Recorded again as {doc.againBy.number}</Link>
-    : can ? <Link to={`/docs/jo.invoice_record/new?again=${encodeURIComponent(d.header.id)}`} className={action}>Cancelled by mistake? Record it again</Link> : null;
+    : doc?.againBy ? <Link to={docPath(typeKey, `/${doc.againBy.id}`)} className={action}>Recorded again as {doc.againBy.number}</Link>
+    : can ? <Link to={`/docs/${typeKey}/new?again=${encodeURIComponent(d.header.id)}`} className={action}>{typeKey === 'jo.dp_invoice' ? 'Typed in wrong? Record it again' : 'Cancelled by mistake? Record it again'}</Link> : null;
   return <>{of}{next}</>;
 }
-export const invoiceRecordView: ViewParts = { extra: (d) => <><ToJobOrder d={d} /><RecordAgain d={d} /></> };
+export const invoiceRecordView: ViewParts = { extra: (d) => <><ToJobOrder d={d} /><RecordAgain d={d} typeKey="jo.invoice_record" /></> };
 
 /** After a downpayment invoice (mode C) comes its collection: the way on to the payment form for the same job order. */
 function DpNext({ d }: { d: DocDetail }) {
@@ -256,4 +257,4 @@ function DpNext({ d }: { d: DocDetail }) {
     </div>
   );
 }
-export const dpInvoiceView: ViewParts = { extra: (d) => <DpNext d={d} /> };
+export const dpInvoiceView: ViewParts = { extra: (d) => <><DpNext d={d} /><RecordAgain d={d} typeKey="jo.dp_invoice" /></> };

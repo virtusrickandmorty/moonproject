@@ -340,13 +340,15 @@ export function invoiceInput(v: { releaseId: string; invoiceNumber: string; pape
 /** What the downpayment invoice form fills from its preview: the invoice's own figures. */
 export interface DpPreviewDoc { amountCents: number; vatableSalesCents: number; vatCents: number; depositAppliedCents: number; mode: 'A' | 'B' | 'C' }
 
-export function dpInvoiceInput(v: { jobOrderId: string; invoiceNumber: string; amount: string; note: string }): { input: { jobOrderId: string; invoiceNumber: string; amountCents: number; note?: string }; errors: string[] } {
+export function dpInvoiceInput(v: { jobOrderId: string; invoiceNumber: string; amount: string; note: string; againOf?: string }): { input: { jobOrderId: string; invoiceNumber: string; amountCents: number; note?: string; againOf?: string }; errors: string[] } {
   const errors: string[] = [];
+  // Recording a cancelled downpayment invoice again (typed in wrong): it says why.
+  if (v.againOf && !v.note.trim()) errors.push('Say why the downpayment invoice is recorded again, like "wrong amount typed".');
   if (!v.jobOrderId) errors.push('Pick the job order by its number or customer.');
   if (!/^\d+$/.test(v.invoiceNumber.trim())) errors.push('Type the invoice number from the booklet (digits only).');
   const amount = cents(v.amount);
   if (amount === undefined || amount <= 0) errors.push('Type the downpayment as an amount like 3,000.00');
-  return { input: { jobOrderId: v.jobOrderId, invoiceNumber: v.invoiceNumber.trim(), amountCents: amount ?? 0, ...optional('note', v.note) }, errors };
+  return { input: { jobOrderId: v.jobOrderId, invoiceNumber: v.invoiceNumber.trim(), amountCents: amount ?? 0, ...optional('note', v.note), ...(v.againOf ? { againOf: v.againOf } : {}) }, errors };
 }
 
 /** The amount the form starts with: the downpayment asked less what is already invoiced, never more than the job order has left to invoice. */

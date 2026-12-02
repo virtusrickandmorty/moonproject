@@ -34,6 +34,7 @@ import { creditsOn, depositModeOn, depositVatLines, depositVatRowsOf, invoiceDep
 import { bookletIssue } from '../../TAX/public.ts';
 import { signedOffIssues } from '../../ACC/public.ts';
 import { dpInvoiceUsedBy, dpInvoiceNumbersBetween } from './dp-invoice.ts';
+import { againGuard } from './again.ts';
 import { invoicedCents, joLedger } from '../public.ts';
 import { MAX_CENTS } from './job-order.ts';
 import { releaseDoc, type LineKind, type ReleaseLine } from './release.ts';
@@ -235,7 +236,7 @@ export const invoiceRecordDoc: DocTypeDef<InvoiceRecordInput, InvoiceRecord> = {
         if (!again.releaseIds.every((id) => now.includes(id))) error('releaseId', 'AGAIN_RELEASES', `Recording ${again.number} again keeps every release it was for. Tick them all; you may add others of the same job order.`);
       }
       if (!doc.note) error('note', 'AGAIN_NOTE', 'Say why the invoice is recorded again, like "cancelled by mistake".');
-      if (!ctx.can('jo.invoice_cancel')) error('againOf', 'AGAIN_PERMISSION', 'Only someone who may cancel invoice records can record one again.');
+      againGuard(ctx).forEach((x) => issues.push(x));
     }
     const paper = doc.paper ?? 'bir';
     const malformed = paperNumberProblem(paper, doc.invoiceNumber, 'invoice');
