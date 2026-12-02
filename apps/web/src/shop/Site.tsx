@@ -1,7 +1,7 @@
 /** The public website shown before sign-in: the store, the services and the support page under one header. */
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useReveal } from './motion.tsx';
-import { browserSaysNo, countingChoice, setCountingChoice, setStaff, sourceOfVisit, track } from './insights.ts';
+import { browserSaysNo, countingChoice, setCountingChoice, setStaff, sourceOfVisit, startStillHere, track } from './insights.ts';
 import { Link, navigate, useLocation } from '../router.tsx';
 import { About } from './About.tsx';
 import { Checkout, MyOrders, OrderStatus, rememberedOrders } from './Checkout.tsx';
@@ -75,6 +75,7 @@ function Layout({ staff }: { staff: boolean }) {
   // Visitor counting (shop/insights.ts): each page, and each product opened; staff looking at the website are not counted.
   setStaff(staff);
   useEffect(() => { track({ kind: 'page', page: path.slice(0, 80), source: sourceOfVisit() }); }, [path]);
+  useEffect(() => startStillHere(), []); // "still here" while the website is open (Dec 2026)
   const view = (p: Product | null) => { if (p) track({ kind: 'product', productId: p.id }); setViewing(p); };
   const [choice, setChoice] = useState(countingChoice);
   const choose = (v: 'yes' | 'no') => { setCountingChoice(v); setChoice(v); };
