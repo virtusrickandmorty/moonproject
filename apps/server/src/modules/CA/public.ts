@@ -46,13 +46,13 @@ export function owing(db: Db): { employeeId: string; name: string; owedCents: nu
   return rows.map((r) => ({ ...r, name: employee(db, r.employeeId)?.name ?? '?' })).sort((a, b) => a.name.localeCompare(b.name) || a.employeeId.localeCompare(b.employeeId));
 }
 
-export interface OpenAdvance { documentId: string; number: string; amountCents: number; installmentCents: number; openCents: number }
+export interface OpenAdvance { documentId: string; number: string; amountCents: number; installmentCents: number; openCents: number; /** The day it was given. */ businessDate: string }
 /**
- * A recorded repayment (CAR-) or write-off (CAW-) and what the employee owed right after it, in ledger order; a
- * repayment applied to one advance names it.
+ * A recorded repayment (CAR-), write-off (CAW-) or payroll deduction (the advances it paid, Dec 2026) and what the
+ * employee owed right after it, in ledger order; a repayment applied to one advance names it, a payroll the advances.
  */
 export interface Settlement {
-  documentId: string; number: string; kind: 'repayment' | 'writeoff'; businessDate: string; amountCents: number; balanceAfterCents: number; advanceNumber?: string;
+  documentId: string; number: string; kind: 'repayment' | 'writeoff' | 'payroll'; businessDate: string; amountCents: number; balanceAfterCents: number; advanceNumber?: string;
 }
 
 /** Repayments and write-offs still recorded (up to asOf), oldest first, each with the 1210 balance after its journal. */
@@ -64,7 +64,11 @@ function settlements(db: Db, employeeId: string, asOf?: string): Settlement[] {
        WHERE r.employee_id = @e AND d.status = 'posted' AND (@asOf IS NULL OR d.business_date <= @asOf)
        UNION ALL
        SELECT d.id, d.number, 'writeoff', d.business_date, w.amount_cents, NULL
-       FROM ca_writeoffs w JOIN documents d ON d.id = w.document_id WHERE w.employee_id = @e AND d.status = 'posted' AND (@asOf IS NULL OR d.business_date <= @asOf)`,
+       FROM ca_writeoffs w JOIN documents d ON d.id = w.document_id WHERE w.employee_id = @e AND d.status = 'posted' AND (@asOf IS NULL OR d.business_date <= @asOf)
+       UNION ALL
+       SELECT d.id, d.number, 'payroll', d.business_date, SUM(p.amount_cents), GROUP_CONCAT(a.number, ', ')
+       FROM ca_payroll_applied p JOIN documents d ON d.id = p.document_id JOIN documents a ON a.id = p.advance_id
+       WHERE p.employee_id = @e AND d.status = 'posted' AND (@asOf IS NULL OR d.business_date <= @asOf) GROUP BY d.id`,
     )
     .all({ e: employeeId, asOf: asOf ?? null }) as (Omit<Settlement, 'balanceAfterCents' | 'advanceNumber'> & { advanceNumber: string | null })[];
   if (!recorded.length) return [];
@@ -84,6 +88,21 @@ function settlements(db: Db, employeeId: string, asOf?: string): Settlement[] {
     if (s) { const { advanceNumber, ...rest } = s; out.push({ ...rest, balanceAfterCents: balance, ...(advanceNumber ? { advanceNumber } : {}) }); }
   }
   return out;
+}
+
+/** What standing payroll runs paid of an advance (ca_payroll_applied, Dec 2026): with the repayments, it pays it. */
+export function payrollApplied(db: Db, advanceId: string): number {
+  return db.prepare(`SELECT COALESCE(SUM(p.amount_cents), 0) FROM ca_payroll_applied p JOIN documents d ON d.id = p.document_id WHERE p.advance_id = ? AND d.status = 'posted'`)
+    .pluck().get(advanceId) as number;
+}
+
+/**
+ * A payroll run being recorded (PAY): what its deduction paid of each advance of the employee. Call inside the run's
+ * transaction; parts of nothing are left out.
+ */
+export function applyPayroll(db: Db, documentId: string, employeeId: string, parts: readonly { advanceId: string; amountCents: number }[]): void {
+  const insert = db.prepare('INSERT INTO ca_payroll_applied (document_id, employee_id, advance_id, amount_cents) VALUES (?, ?, ?, ?)');
+  for (const p of parts) if (p.amountCents > 0) insert.run(documentId, employeeId, p.advanceId, p.amountCents);
 }
 
 /** Recorded repayments applied to an advance (up to asOf): it cannot be cancelled before them, and they pay it. */
@@ -115,13 +134,15 @@ export function advanceSchedule(
        FROM ca_advances c JOIN documents d ON d.id = c.document_id WHERE c.employee_id = @e AND d.status = 'posted' AND (@asOf IS NULL OR d.business_date <= @asOf)
        ORDER BY d.posted_at DESC, d.number DESC`,
     )
-    .all({ e: employeeId, asOf: asOf ?? null }) as (Omit<OpenAdvance, 'openCents'> & { businessDate: string })[];
-  const unpaidOf = (a: { documentId: string; amountCents: number }) => a.amountCents - appliedRepayments(db, a.documentId).reduce((sum, r) => sum + r.amountCents, 0);
+    .all({ e: employeeId, asOf: asOf ?? null }) as Omit<OpenAdvance, 'openCents'>[];
+  // A repayment applied to an advance and a payroll's part of it (Dec 2026) pay it.
+  const unpaidOf = (a: { documentId: string; amountCents: number }) =>
+    a.amountCents - appliedRepayments(db, a.documentId).reduce((sum, r) => sum + r.amountCents, 0) - payrollApplied(db, a.documentId);
   const waits = (a: { documentId: string; businessDate: string }) => !!leaveOut && a.businessDate > leaveOut.after && !leaveOut.keep.has(a.documentId);
   const waiting = all.filter(waits).reduce((s, a) => s + Math.max(0, unpaidOf(a)), 0);
   const owed = asOf ? owedFrom(db, employeeId, asOf) : caBalance(db, employeeId);
   const outstanding = waiting > 0 ? Math.max(0, owed - waiting) : owed;
-  const advances = all.filter((a) => !waits(a)).map(({ businessDate: _, ...a }) => a);
+  const advances = all.filter((a) => !waits(a));
   const open: OpenAdvance[] = [];
   let left = outstanding;
   for (const a of advances) {
@@ -160,7 +181,7 @@ export function advancesBetween(db: Db, after: string, until: string): { documen
     )
     .all(after, until) as Omit<ReturnType<typeof advancesBetween>[number], 'unpaidCents'>[];
   return rows
-    .map((a) => ({ ...a, employeeName: employee(db, a.employeeId)?.name ?? a.employeeName, unpaidCents: Math.min(a.amountCents - appliedRepayments(db, a.documentId).reduce((s, r) => s + r.amountCents, 0), caBalance(db, a.employeeId)) }))
+    .map((a) => ({ ...a, employeeName: employee(db, a.employeeId)?.name ?? a.employeeName, unpaidCents: Math.min(a.amountCents - appliedRepayments(db, a.documentId).reduce((s, r) => s + r.amountCents, 0) - payrollApplied(db, a.documentId), caBalance(db, a.employeeId)) }))
     .filter((a) => a.unpaidCents > 0);
 }
 

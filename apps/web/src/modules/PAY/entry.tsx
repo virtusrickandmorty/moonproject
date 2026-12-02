@@ -1,8 +1,8 @@
 /** Screen-only disclosures and totals; opening a section never changes its values. */
 import { useState, type ReactNode } from 'react';
 import { peso, showDate } from '../../components/ui.tsx';
-import type { PayLine, PayPieceWork, PayThirteenthEmployee } from '../../api.ts';
-import { earningRows, qtyText } from './run.ts';
+import type { PayCaAdvance, PayLine, PayPieceWork, PayThirteenthEmployee } from '../../api.ts';
+import { caAdvanceText, earningRows, qtyText } from './run.ts';
 
 const piecesText = (n: number) => `${n} ${Math.abs(n) === 1 ? 'pc' : 'pcs'}`;
 
@@ -36,6 +36,16 @@ export function Earnings({ lines }: { lines: PayLine[] }) {
         <div className="flex justify-between gap-3 border-b border-slate-200 pb-1 font-medium"><span>{row.jobOrder}</span><span className="tabular-nums">{peso(row.totalCents)}</span></div>
         {row.lines.map((l) => <PieceRow key={l.lineNo} line={l} work={l.work!} />)}
       </section>)}</>;
+}
+
+/** The cash advances behind a payroll's deduction, each with the day it was given (the owner's request, Dec 2026). */
+export function CaAdvances({ list }: { list?: PayCaAdvance[] }) {
+  if (!list?.length) return null;
+  return (
+    <ul aria-label="Cash advances deducted" className="space-y-0.5 border-l-2 border-amber-200 pl-3 text-xs text-slate-600">
+      {list.map((a) => <li key={a.advanceId}>{caAdvanceText(a)}</li>)}
+    </ul>
+  );
 }
 
 export function PayDetails({ title, active = false, children }: { title: string; active?: boolean; children: ReactNode }) {

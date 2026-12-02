@@ -35,11 +35,19 @@ export interface RunLine {
   taxable: boolean; thirteenthBase: boolean; assignmentId?: string; jobOrderId?: string; reason?: string; leaveYear?: number;
   work?: PieceWork | null; // a piece line's item and wearers: added for the screens (forViewer), never computed or stored
 }
+/** One cash advance behind a run's deduction: its number, the day given, its amount and plan, and this run's part. */
+export interface RunCaAdvance { advanceId: string; number: string; givenOn: string; amountCents: number; installmentCents: number; deductedCents: number; leftAfterCents: number }
 export interface RunEmployee {
   employeeId: string; code: string; name: string; costCentre: 'production' | 'office'; payType: PayProfile['payType']; isMwe: boolean; lines: RunLine[];
   grossCents: number; pieceCents: number; taxableCents: number; sssMscCents: number; sssEeCents: number; sssErCents: number; sssEcCents: number;
   phicBasisCents: number; phicEeCents: number; phicErCents: number; hdmfEeCents: number; hdmfErCents: number; eeShortCents: number;
   wtaxCents: number; loanCents: number; loans: RunLoan[]; caCents: number; caOverrideCents: number | null; thirteenthCents: number; netCents: number;
+  /**
+   * The cash advances the deduction repays, oldest first, each by its instalment, with the day each was given and what is
+   * left of it after this run (the owner's request, Dec 2026). Recorded, it pays them (CA ca_payroll_applied). Left out
+   * when none is open.
+   */
+  caAdvances?: RunCaAdvance[];
   /** Damage or loss charges taken back on this run (CA ca_charges), after the cash advance, at most 20% of the gross pay. */
   chargeCents: number; charges: RunCharge[];
   /** Other deductions typed on the run (a uniform, the canteen), after the charges, as far as the pay allows. */
@@ -606,6 +614,15 @@ export function workOut(db: Db, q: RunRequest): { employees: RunEmployee[]; note
     const ca = Math.max(0, Math.min(wanted, final ? left : left - endRules.minNetPayCents));
     if (ca < wanted && !final) notes.push({ code: 'CA_REDUCED', level: 'warning', message: `${e.name}: the cash-advance deduction is ${formatPeso(ca)} instead of ${formatPeso(wanted)}, so net pay stays at least ${formatPeso(endRules.minNetPayCents)}.` });
     left -= ca;
+    // Which advances the deduction repays (the owner's request, Dec 2026): each its own instalment, the oldest first
+    // when the pay allows less; more than the plan (a typed amount, a final pay) goes to the oldest first.
+    const oldest = [...plan.open].reverse();
+    let toPay = ca;
+    const parts = oldest.map((a) => { const p = Math.min(a.installmentCents, a.openCents, toPay); toPay -= p; return p; });
+    oldest.forEach((a, i) => { const p = Math.min(a.openCents - parts[i]!, toPay); parts[i]! += p; toPay -= p; });
+    const caAdvances: RunCaAdvance[] = oldest.map((a, i) => ({
+      advanceId: a.documentId, number: a.number, givenOn: a.businessDate, amountCents: a.amountCents, installmentCents: a.installmentCents, deductedCents: parts[i]!, leftAfterCents: a.openCents - parts[i]!,
+    }));
     // Damage or loss charges (the owner's request, Oct 2026; Labor Code Art. 113-114): after the cash advance, an
     // instalment each (all of it on a final pay), never more than 20% of the gross pay of the run nor below the minimum
     // net pay; the rest waits for the next payroll. Oldest charge first.
@@ -677,7 +694,7 @@ export function workOut(db: Db, q: RunRequest): { employees: RunEmployee[]; note
       sssErCents: clampNote('SSS (employer)', sssDue.er - so.sssEr), sssEcCents: clampNote('SSS EC', sssDue.ec - so.sssEc),
       phicBasisCents: phicDue.basisCents, phicEeCents: ee.phic, phicErCents: clampNote('PhilHealth (employer)', phicDue.er - so.phicEr),
       hdmfEeCents: ee.hdmf, hdmfErCents: clampNote('Pag-IBIG (employer)', hdmfDue.er - so.hdmfEr), eeShortCents: short,
-      wtaxCents: wtax, loanCents, loans, caCents: ca, caOverrideCents: override ?? null, thirteenthCents: endRules.accrue13th ? Math.max(0, divRoundHalfAway(base13, 12)) : 0,
+      wtaxCents: wtax, loanCents, loans, caCents: ca, caOverrideCents: override ?? null, ...(caAdvances.length ? { caAdvances } : {}), thirteenthCents: endRules.accrue13th ? Math.max(0, divRoundHalfAway(base13, 12)) : 0,
       netCents: gross - ee.sss - ee.phic - ee.hdmf - wtax - loanCents - ca - chargeCents - deductionCents + refund, chargeCents, charges, deductionCents, deductions, wtaxRefundCents: refund, ...(yearEnd ? { yearEnd } : {}), ...(finalPay ? { final: finalPay } : {}),
     });
   }

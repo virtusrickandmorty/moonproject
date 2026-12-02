@@ -311,6 +311,38 @@ describe('PAY-1: a run is dated the last day of its period once that has passed,
     expect(b.id).not.toBe(a.id);
     expect(runInvariants(w.db).filter((r) => !r.ok)).toEqual([]);
   });
+
+  it('the breakdown names each cash advance deducted, the day it was given, and what is left of it, the oldest paid first', async () => {
+    // The owner's request, Dec 2026: "make it detailed in the breakdown what date being CA".
+    const w = await world('2026-09-03');
+    const ana = w.person('Ana Tahi', { payType: 'daily', payGroup: 'SEMI_DAILY', dailyRateCents: 55_000, isMwe: true });
+    const old = w.record(advanceDoc, { employeeId: ana, cashPlaceId: cashPlaceId(w.db, '1101'), amountCents: 100_000, installmentCents: 60_000 });
+    w.at('2026-09-10');
+    const later = w.record(advanceDoc, { employeeId: ana, cashPlaceId: cashPlaceId(w.db, '1101'), amountCents: 50_000, installmentCents: 25_000 });
+    w.at('2026-09-16');
+    const days = ['01', '02', '03', '04', '05', '07', '08', '09', '10', '11', '12', '14', '15'];
+    w.attend(days.map((d) => ({ employeeId: ana, date: `2026-09-${d}`, status: 'present' })));
+    const input = { payGroup: 'SEMI_DAILY' as const, periodStart: '2026-09-01' };
+    const shown = (w.preview(runDoc, input).doc as ReturnType<typeof runDoc.load>).employees[0]!;
+    expect(shown.caCents).toBe(85_000);
+    // ₱850.00: each advance its own instalment, the one given Sep 3 and the one given Sep 10.
+    expect(shown.caAdvances).toEqual([
+      { advanceId: old.id, number: old.number, givenOn: '2026-09-03', amountCents: 100_000, installmentCents: 60_000, deductedCents: 60_000, leftAfterCents: 40_000 },
+      { advanceId: later.id, number: later.number, givenOn: '2026-09-10', amountCents: 50_000, installmentCents: 25_000, deductedCents: 25_000, leftAfterCents: 25_000 },
+    ]);
+    // Recorded, the run keeps it as it was worked out.
+    const run = w.record(runDoc, input);
+    expect(runDoc.load(w.db, run.id).employees[0]!.caAdvances).toEqual(shown.caAdvances);
+    // Recorded, the payroll repays each advance by its part: the cash advance page lists it, and each is open by the rest.
+    const after = advanceSchedule(w.db, ana);
+    expect(after.open.map((a) => [a.number, a.openCents])).toEqual([[later.number, 25_000], [old.number, 40_000]]);
+    expect(after.settlements).toEqual([expect.objectContaining({ documentId: run.id, kind: 'payroll', amountCents: 85_000, balanceAfterCents: 65_000, advanceNumber: expect.stringContaining(old.number) })]);
+    expect(after.settlements[0]!.advanceNumber).toContain(later.number);
+    // Cancelled, the payroll no longer repays them.
+    w.cancel(runDoc, run.id);
+    expect(advanceSchedule(w.db, ana).open.map((a) => [a.number, a.openCents])).toEqual([[later.number, 50_000], [old.number, 100_000]]);
+    expect(runInvariants(w.db).filter((r) => !r.ok)).toEqual([]);
+  });
 });
 
 describe('audit codex2-independent-01: run warnings CONTRIB_OFF and REPEAT_PIECES (B2-F6, B2-F3)', () => {

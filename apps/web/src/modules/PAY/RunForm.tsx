@@ -17,7 +17,7 @@ import { docPath } from '../../shell/menu.ts';
 import { Errors, useLive } from '../COL/parts.tsx';
 import { GOES_TO, GROUP_LABEL, emptyManual, endsInDecember, finalPayText, loanLabel, runInput, yearEndText, type LoanRow, type ManualRow } from './run.ts';
 import { FinalBadge } from './views.tsx';
-import { Earnings, PayDetails, PayTotal } from './entry.tsx';
+import { CaAdvances, Earnings, PayDetails, PayTotal } from './entry.tsx';
 
 /** The period the run opens on: the newest one not yet recorded that has people in it, else the newest not yet recorded. */
 const firstToPay = (periods: PayPeriod[]) => periods.find((x) => !x.recorded && x.employees > 0) ?? periods.find((x) => !x.recorded);
@@ -225,6 +225,7 @@ export function RunForm({ type, mode, me }: { type: DocTypeInfo; mode: FormMode;
                 <dt>Tax</dt><dd>{peso(e.wtaxCents)}</dd><dt>Government loans</dt><dd>{peso(e.loanCents ?? 0)}</dd><dt>Cash advance</dt><dd>{peso(e.caCents)}</dd>{(e.charges ?? []).map((c) => <Fragment key={c.chargeId}><dt>Damage charge {c.number}</dt><dd>{peso(c.amountCents)}</dd></Fragment>)}
                 {(e.deductions ?? []).map((d) => <Fragment key={d.lineNo}><dt>Deduction: {d.reason}</dt><dd>{peso(d.amountCents)}{d.amountCents < d.wantedCents ? ` of ${peso(d.wantedCents)}` : ''}</dd></Fragment>)}
               </dl>
+              <CaAdvances list={e.caAdvances} />
               {e.yearEnd && <p className="text-sm">Year-end tax: {yearEndText(e)}</p>}
               <Field label="Cash-advance deduction" hint="Leave blank for the planned deduction; 0 skips it for this run.">
                 <input aria-label={e.name + ' cash-advance deduction'} inputMode="decimal" placeholder={(e.caCents / 100).toFixed(2)} className={inputClass + ' text-right'}
