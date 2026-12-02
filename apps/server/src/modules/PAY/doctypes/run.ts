@@ -35,7 +35,7 @@ import type { DocTypeDef } from '../../../engine/documents/registry.ts';
 import type { DraftLine } from '../../../engine/ledger/post.ts';
 import { lastAuditAt } from '../../../engine/audit.ts';
 import { PAY_GROUPS, employee as employeeOf, employeesInGroup, markPaidDays, markSilPaid, paidDaysBetween, silPaidBy, type PayGroup } from '../../EMP/public.ts';
-import { advanceSchedule } from '../../CA/public.ts';
+import { advanceOf, advanceSchedule } from '../../CA/public.ts';
 import { clearAssignmentsPaidBy, markAssignmentPaid, pieceWork } from '../../PRD/public.ts';
 import { TAX_FREQUENCY, isWeekly, payFrom, periodEndOf, periodRuleOf, semiStartOf, weekStartOf, workOut, type FinalPay, type RunEmployee, type RunLine, type RunCharge, type RunDeduction, type RunLoan, type YearEnd } from '../run-calc.ts';
 import { KIND_LABEL, LOAN_ACCOUNT, govLoan, loanInMonth, shortCents, type Agency } from '../loans.ts';
@@ -61,6 +61,8 @@ export const runInput = z
       .array(z.object({ employeeId: z.uuid(), goesTo: z.enum(['other_income', 'owed_to_shop']), amountCents: z.number().int().min(1).max(MAX_CENTS), reason }).strict())
       .max(200)
       .optional(),
+    // Cash advances given after the period ended, deducted on this run by their plan (the owner's request, Dec 2026).
+    lateAdvances: z.array(z.string().min(1).max(64)).max(200).optional(),
     yearEnd: z.boolean().optional(), // the year-end tax adjustment of everyone in the run (a period ending in December)
     unusedLeave: z.boolean().optional(), // pay everyone's unused SIL of the year in cash (a period ending in December)
   })
@@ -131,6 +133,7 @@ export const runDoc: DocTypeDef<RunInput, Run> = {
           loanOverrides: new Map((input.loans ?? []).map((l) => [l.loanId, { amountCents: l.amountCents, reason: l.reason }])), yearEnd: input.yearEnd === true,
           deductions: input.deductions ?? [],
           unusedLeave: input.unusedLeave === true,
+          ...(input.lateAdvances?.length ? { lateAdvances: new Set(input.lateAdvances) } : {}),
         });
       } catch (e) {
         worked.notes.push({ code: 'SETTINGS', level: 'error', message: (e as Error).message });
@@ -200,8 +203,22 @@ export const runDoc: DocTypeDef<RunInput, Run> = {
     (doc.advances ?? []).forEach((a, i) => {
       if (!inRun.has(a.employeeId) || seenAdv.has(a.employeeId)) return error(`advances.${i}.employeeId`, 'NOT_IN_RUN', `Cash advance ${i + 1}: pick an employee paid in this run, once.`);
       seenAdv.add(a.employeeId);
-      const owed = advanceSchedule(ctx.db, a.employeeId, ctx.businessDate).outstandingCents;
+      const owed = advanceSchedule(ctx.db, a.employeeId, ctx.businessDate, doc.lateAdvances?.length ? { after: periodEnd, keep: new Set(doc.lateAdvances) } : undefined).outstandingCents;
       if (a.amountCents > owed) error(`advances.${i}.amountCents`, 'CA_OVER', `${doc.employees.find((e) => e.employeeId === a.employeeId)!.name} owes ${formatPeso(Math.max(0, owed))} on cash advances; the deduction cannot be more.`);
+    });
+    // Cash advances picked although given after the period ended (the owner's request, Dec 2026): of someone in the run,
+    // in the period's month (its pay is booked there), and on or before the run's date, so 1210 never goes below nothing.
+    const late = doc.lateAdvances ?? [];
+    if (new Set(late).size !== late.length) error('lateAdvances', 'DUPLICATE', 'A cash advance is picked twice.');
+    late.forEach((id, i) => {
+      const a = advanceOf(ctx.db, id);
+      if (!a || !a.posted || !inRun.has(a.employeeId)) return error(`lateAdvances.${i}`, 'LATE_ADVANCE', `Cash advance ${i + 1}: pick a recorded cash advance of someone paid in this run.`);
+      if (a.businessDate <= periodEnd) return; // given in the period: deducted anyway
+      if (a.businessDate.slice(0, 7) !== periodEnd.slice(0, 7)) {
+        error(`lateAdvances.${i}`, 'LATE_ADVANCE_MONTH', `${a.number} was given on ${a.businessDate}, a later month than this payroll's period (it ends ${periodEnd}). It is deducted on the next payroll.`);
+      } else if (a.businessDate > ctx.businessDate) {
+        error(`lateAdvances.${i}`, 'LATE_ADVANCE_DATE', `${a.number} was given on ${a.businessDate}: date this payroll ${a.businessDate} or later to deduct it on this one.`);
+      }
     });
     const seenLoan = new Set<string>();
     (doc.loans ?? []).forEach((o, i) => {
@@ -252,6 +269,7 @@ export const runDoc: DocTypeDef<RunInput, Run> = {
     const charge = db.prepare('INSERT INTO pay_run_charges (run_employee_id, charge_id, charge_number, what, amount_cents, left_after_cents) VALUES (?, ?, ?, ?, ?, ?)');
     const deduction = db.prepare('INSERT INTO pay_run_deductions (run_employee_id, line_no, goes_to, reason, wanted_cents, amount_cents) VALUES (?, ?, ?, ?, ?, ?)');
     const final = db.prepare('INSERT INTO pay_run_final (run_employee_id, separated_on, ca_left_cents, loans_left_cents) VALUES (?, ?, ?, ?)');
+    for (const id of doc.lateAdvances ?? []) db.prepare('INSERT INTO pay_run_late_advances (document_id, advance_id) VALUES (?, ?)').run(h.documentId, id);
     for (const e of doc.employees) {
       const id = newId();
       emp.run(id, h.documentId, e.employeeId, e.code, e.name, e.costCentre, e.payType, +e.isMwe, e.grossCents, e.pieceCents, e.taxableCents, e.sssMscCents, e.sssEeCents,
@@ -369,9 +387,10 @@ export const runDoc: DocTypeDef<RunInput, Run> = {
     const skip = db.prepare('SELECT employee_id AS employeeId, reason FROM pay_run_skips WHERE document_id = ? ORDER BY rowid').all(documentId) as { employeeId: string; reason: string }[];
     const loans = employees.flatMap((e) => e.loans.filter((l) => l.overrideCents !== null).map((l) => ({ loanId: l.loanId, amountCents: l.overrideCents!, reason: l.reason! })));
     const deductions = employees.flatMap((e) => e.deductions.map((d) => ({ employeeId: e.employeeId, goesTo: d.goesTo, amountCents: d.wantedCents, reason: d.reason })));
+    const lateAdvances = db.prepare('SELECT advance_id FROM pay_run_late_advances WHERE document_id = ? ORDER BY rowid').pluck().all(documentId) as string[];
     return {
       payGroup: r.pay_group, periodStart: r.period_start, ...(lines.length ? { lines } : {}), ...(advances.length ? { advances } : {}), ...(skip.length ? { skip } : {}), ...(loans.length ? { loans } : {}),
-      ...(deductions.length ? { deductions } : {}),
+      ...(deductions.length ? { deductions } : {}), ...(lateAdvances.length ? { lateAdvances } : {}),
       ...(r.year_end === 1 ? { yearEnd: true } : {}), ...(r.unused_leave === 1 ? { unusedLeave: true } : {}),
       periodEnd: r.period_end, contributionMonth: r.contribution_month, taxFrequency: r.tax_frequency, employees, grossCents: r.gross_cents, netCents: r.net_cents, totalCents: r.gross_cents,
     };
@@ -386,10 +405,10 @@ export const runDoc: DocTypeDef<RunInput, Run> = {
   },
 
   toInput(doc) {
-    const { payGroup, periodStart, lines, advances, skip, loans, deductions, yearEnd, unusedLeave } = doc;
+    const { payGroup, periodStart, lines, advances, skip, loans, deductions, lateAdvances, yearEnd, unusedLeave } = doc;
     return {
       payGroup, periodStart, ...(lines?.length ? { lines } : {}), ...(advances?.length ? { advances } : {}), ...(skip?.length ? { skip } : {}), ...(loans?.length ? { loans } : {}),
-      ...(deductions?.length ? { deductions } : {}),
+      ...(deductions?.length ? { deductions } : {}), ...(lateAdvances?.length ? { lateAdvances } : {}),
       ...(yearEnd ? { yearEnd } : {}), ...(unusedLeave ? { unusedLeave } : {}),
     };
   },

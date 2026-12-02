@@ -8,7 +8,7 @@
  * period's last day, not paid yet, is listed under it: the next payroll pays it (the owner's request, Nov 2026).
  */
 import { Fragment, useEffect, useRef, useState } from 'react';
-import { api, ApiError, type DocTypeInfo, type Me, type PayAfterCutoff, type PayGroup, type PayPeriod, type PayRunDoc, type Preview } from '../../api.ts';
+import { api, ApiError, type DocTypeInfo, type Me, type PayAfterCutoff, type PayGroup, type PayLateAdvance, type PayPeriod, type PayRunDoc, type Preview } from '../../api.ts';
 import { Link, navigate } from '../../router.tsx';
 import { Button, Field, Notice, Panel, inputClass, peso, showDate } from '../../components/ui.tsx';
 import { TickBar } from '../../components/charts.tsx';
@@ -60,10 +60,7 @@ export function RunForm({ type, mode, me }: { type: DocTypeInfo; mode: FormMode;
     setPeriodStart(hit && !hit.recorded ? hit.periodStart : '');
   };
   const canYearEnd = endsInDecember(period?.periodEnd) && !!me?.permissions.includes('pay.yearend.run');
-  const { input, errors } = runInput(payGroup, periodStart, rows, advances, skip, loanRows, yearEnd && canYearEnd, unusedLeave && canYearEnd);
-  // PAY-1: dated the period's last day when that has passed and the user may backdate, so its pay is booked in that month.
-  const bookOn = period?.bookOn ?? undefined;
-  const live = useLive(JSON.stringify([input, bookOn]), !!periodStart && errors.length === 0, () => api.preview(type.key, input, bookOn));
+  const { input: typed, errors } = runInput(payGroup, periodStart, rows, advances, skip, loanRows, yearEnd && canYearEnd, unusedLeave && canYearEnd);
   const [last, setLast] = useState<PayRunDoc | null>(null); // kept while a reason is being typed
   const [names, setNames] = useState<Record<string, string>>({});
   // The day picked on Date from or Date to, and the period holding it (a recorded one is shown, not chosen). Kept last:
@@ -71,12 +68,6 @@ export function RunForm({ type, mode, me }: { type: DocTypeInfo; mode: FormMode;
   const [picked, setPicked] = useState<PayPeriod | null>(null);
   const [dayNote, setDayNote] = useState('');
   const shown = picked ?? period ?? null;
-  useEffect(() => {
-    const doc = live?.doc as PayRunDoc | undefined;
-    if (!doc) return;
-    setLast(doc);
-    setNames((n) => ({ ...n, ...Object.fromEntries(doc.employees.map((e) => [e.employeeId, e.name])) }));
-  }, [live]);
   useEffect(() => setLast(null), [payGroup, periodStart]);
   useEffect(() => setNames({}), [payGroup]);
   const run = last;
@@ -86,6 +77,32 @@ export function RunForm({ type, mode, me }: { type: DocTypeInfo; mode: FormMode;
   const [periodsOf, setPeriodsOf] = useState<PayGroup | null>(null); // the pay group the periods were loaded for
   const [after, setAfter] = useState<PayAfterCutoff | null>(null);
   const afterStart = periodsOf === payGroup ? period?.periodStart : undefined;
+  // Cash advances given after the period ended (the owner's request, Dec 2026): left for the next payroll, unless ticked
+  // here to be deducted on this one. Offered only on a run dated its period's last day (one dated today takes them anyway).
+  // Kept after the others: the form tests set the earlier ones by position.
+  const [late, setLate] = useState<PayLateAdvance[]>([]);
+  const [picks, setPicks] = useState<string[]>([]);
+  const lateEnd = period?.bookOn ? period.periodEnd : undefined;
+  useEffect(() => {
+    setPicks([]);
+    if (!lateEnd) return setLate([]);
+    let gone = false;
+    api.payLateAdvances(lateEnd).then((a) => !gone && setLate(a), () => !gone && setLate([]));
+    return () => { gone = true; };
+  }, [lateEnd]);
+  const offered = late.filter((a) => !last || last.employees.some((e) => e.employeeId === a.employeeId));
+  const pickedLate = offered.filter((a) => picks.includes(a.documentId));
+  const input = pickedLate.length ? { ...typed, lateAdvances: pickedLate.map((a) => a.documentId) } : typed;
+  // PAY-1: dated the period's last day when that has passed and the user may backdate, so its pay is booked in that month;
+  // with cash advances picked after it, the day of the latest one (the same month), so they can be deducted.
+  const bookOn = pickedLate.reduce((day, a) => (a.businessDate > day ? a.businessDate : day), period?.bookOn ?? '') || undefined;
+  const live = useLive(JSON.stringify([input, bookOn]), !!periodStart && errors.length === 0, () => api.preview(type.key, input, bookOn));
+  useEffect(() => {
+    const doc = live?.doc as PayRunDoc | undefined;
+    if (!doc) return;
+    setLast(doc);
+    setNames((n) => ({ ...n, ...Object.fromEntries(doc.employees.map((e) => [e.employeeId, e.name])) }));
+  }, [live]);
   useEffect(() => {
     if (!afterStart) return setAfter(null);
     let gone = false;
@@ -148,7 +165,22 @@ export function RunForm({ type, mode, me }: { type: DocTypeInfo; mode: FormMode;
             : shown ? `${showDate(shown.periodStart)} to ${showDate(shown.periodEnd)} · ${shown.recorded ? `already recorded as ${shown.recorded.number}: cancel it to redo it` : `${shown.employees} ${shown.employees === 1 ? 'person' : 'people'}${shown.notEnded ? ' · not ended yet (practice shop only)' : ''}`}`
             : 'Pick the first or last day of the period. Only periods that have ended can be paid.'}
         </p>
-        {bookOn && <p className="mt-2 text-sm text-slate-600">Dated {bookOn}, the period's last day, so its pay is booked in that month.</p>}
+        {bookOn && <p className="mt-2 text-sm text-slate-600">{pickedLate.length > 0
+          ? `Dated ${bookOn}, the day of the latest cash advance ticked below, so it can be deducted. Its pay is still booked in that month.`
+          : `Dated ${bookOn}, the period's last day, so its pay is booked in that month.`}</p>}
+        {offered.length > 0 && (
+          <fieldset className="mt-3 space-y-1 rounded-md bg-slate-50 p-3">
+            <legend className="text-sm font-medium">Cash advances given after the period ended</legend>
+            <p className="text-xs text-slate-600">These wait for the next payroll. Tick one to deduct it on this payroll instead, by its plan.</p>
+            {offered.map((a) => (
+              <label key={a.documentId} className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" aria-label={`Deduct ${a.number} on this payroll`} checked={picks.includes(a.documentId)}
+                  onChange={(x) => setPicks(x.target.checked ? [...picks, a.documentId] : picks.filter((p) => p !== a.documentId))} />
+                <span>{a.employeeName} · <b>{a.number}</b> · given {showDate(a.businessDate)} · {peso(a.installmentCents)} per payroll ({peso(a.unpaidCents)} left)</span>
+              </label>
+            ))}
+          </fieldset>
+        )}
         {canYearEnd && (
           <label className="mt-2 flex items-start gap-2 text-sm">
             <input type="checkbox" className="mt-1" checked={yearEnd} onChange={(e) => setYearEnd(e.target.checked)} />

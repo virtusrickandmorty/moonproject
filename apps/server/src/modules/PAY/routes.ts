@@ -16,6 +16,7 @@ import { listLoans, registerLoan, stopLoan, updateLoan, withTotals } from './loa
 import { annualTableAt, hdmfRateAt, payRulesAt, phicRateAt, sssRateAt, wtaxTableAt } from './statutory.ts';
 import { addPrior, updatePrior } from './prior.ts';
 import { afterCutoff } from './after-cutoff.ts';
+import { advancesBetween } from '../CA/public.ts';
 import { ownPayslips } from './own.ts';
 import { payHistory } from './history.ts';
 import { data2316, employeesPaidIn, priorRows } from './year-end.ts';
@@ -147,6 +148,19 @@ export function payRoutes(app: FastifyInstance, deps: AppDeps): void {
     const periodEnd = periodEndOf(payGroup, periodStart, periodRuleOf(db));
     if (!periodEnd) throw badRequest('NOT_A_PERIOD', `${periodStart} does not start a payroll period.`);
     return { periodEnd, employees: afterCutoff(db, payGroup, periodStart, periodEnd) };
+  });
+
+  /**
+   * Cash advances given after a period's last day, in its month and up to today (the owner's request, Dec 2026): the run
+   * screen offers them to deduct on that payroll. Only for a run dated its period's last day (one who may backdate);
+   * a run dated today takes them anyway.
+   */
+  app.get('/api/pay/late-advances', { config: { permission: 'pay.run.create' } }, async (req) => {
+    const { periodEnd } = z.object({ periodEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).strict().parse(req.query);
+    const now = today(clock);
+    if (!currentUser(req).permissions.has(BACKDATE_PERMISSION) || periodEnd >= now) return [];
+    const monthEnd = `${periodEnd.slice(0, 7)}-31`;
+    return advancesBetween(db, periodEnd, monthEnd < now ? monthEnd : now);
   });
 
   /** The 13th-month pay form's years (this year, and last year early in January) and what each group has recorded. */

@@ -655,7 +655,11 @@ export interface PayRunInput {
   payGroup: PayGroup; periodStart: string; lines?: ManualPayLine[]; advances?: { employeeId: string; amountCents: number }[]; skip?: { employeeId: string; reason: string }[];
   loans?: { loanId: string; amountCents: number; reason: string }[]; yearEnd?: boolean; unusedLeave?: boolean;
   deductions?: { employeeId: string; goesTo: PayDeductionGoesTo; amountCents: number; reason: string }[];
+  /** Cash advances given after the period ended, deducted on this run by their plan (the owner's request, Dec 2026). */
+  lateAdvances?: string[];
 }
+/** A cash advance given after a payroll period ended, not paid back yet: the run may pick it. */
+export interface PayLateAdvance { documentId: string; number: string; employeeId: string; employeeName: string; businessDate: string; amountCents: number; installmentCents: number; unpaidCents: number }
 /** Where an other deduction goes: other income (a uniform, the canteen) or money owed to the shop, paid back. */
 export type PayDeductionGoesTo = 'other_income' | 'owed_to_shop';
 export interface PayRunDoc extends PayRunInput { periodEnd: string; contributionMonth: string; employees: PayEmployee[]; grossCents: number; netCents: number }
@@ -1532,6 +1536,7 @@ export function createApi(fetchImpl: Fetch = (url, init) => fetch(url, init)) {
     activeEmployees: () => call<ActiveEmployee[]>('GET', '/api/emp/active'),
     payPeriods: (payGroup: PayGroup) => call<PayPeriod[]>('GET', `/api/pay/periods?payGroup=${payGroup}`),
     payAfterCutoff: (payGroup: PayGroup, periodStart: string) => call<PayAfterCutoff>('GET', `/api/pay/after-cutoff?payGroup=${payGroup}&periodStart=${periodStart}`),
+    payLateAdvances: (periodEnd: string) => call<PayLateAdvance[]>('GET', `/api/pay/late-advances?periodEnd=${periodEnd}`),
     payslips: (runId: string) => call<Payslips>('GET', `/api/pay/runs/${encodeURIComponent(runId)}/payslips`),
     runsToRelease: () => call<RunToRelease[]>('GET', '/api/pay/runs/to-release'),
     thirteenthYears: () => call<ThirteenthYears>('GET', '/api/pay/thirteenth/years'),
