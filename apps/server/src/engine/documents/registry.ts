@@ -98,6 +98,10 @@ export interface DocContext {
   at: string;
   userId: string;
   can(permission: string): boolean;
+  /** The user's roles (empty when not known). */
+  roles?: ReadonlySet<string>;
+  /** The user gave their password again within the last 5 minutes (step-up, PLAN C6). */
+  steppedUp?: boolean;
   /** Posted by the Checks screen (EngineEnv.checkFlow). */
   checkFlow?: boolean;
   /** An edit (reissue): the document this one replaces, cancelled just before in the same transaction. */

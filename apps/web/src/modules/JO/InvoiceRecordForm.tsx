@@ -4,11 +4,11 @@
  * release already has its invoice. Also its Edit (cancel and reissue with a new booklet number, NR-4). The job order's other
  * releases with no invoice yet are ticked to go on the same invoice (the owner's request, Nov 2026).
  * Opened with ?again=<id> from a cancelled invoice record: records it again with its invoice number and releases (cancelled
- * by mistake, the owner's request, Nov 2026).
+ * by mistake, the owner's request, Nov 2026), by the accountant with their password typed again (Dec 2026).
  */
 import { useEffect, useState } from 'react';
 import { api, type BookletShown, type DocTypeInfo, type Preview, type ReleaseInvoiceInfo, type ReleasePick } from '../../api.ts';
-import { Button, Field, Notice, Panel, inputClass } from '../../components/ui.tsx';
+import { Button, Field, Notice, Panel, inputClass, usePasswordPrompt } from '../../components/ui.tsx';
 import { SalesActions } from './entry.tsx';
 import type { FormMode } from '../../generic/DocForm.tsx';
 import { useRecord } from '../../generic/record.tsx';
@@ -73,6 +73,7 @@ export function InvoiceRecordForm({ type, mode }: { type: DocTypeInfo; mode: For
   useEffect(() => { if (r) api.joReleaseInfo(r.id, also).then((i) => { if (JSON.stringify(i) !== JSON.stringify(info)) setInfo(i); }, rec.fail); }, [r?.id, alsoKey]);
   const typed = invoiceInput({ releaseId: r?.id ?? '', invoiceNumber, paper, note, also, ...(again ? { againOf: again.id } : {}) });
   const live = useLive<Preview | null>(JSON.stringify([typed.input, printed.businessDate]), typed.errors.length === 0 && !printed.error, () => rec.preview(typed.input, printed.businessDate));
+  const password = usePasswordPrompt(); // kept after the others: the form tests set the earlier ones by position
   // The preview's own figures once it answers; until then the release's. In mode C both show the sale less the downpayments invoiced.
   const doc = live?.doc as Parameters<typeof invoiceBooklet>[0] & { depositAppliedCents: number } | undefined;
   const figures: (BookletShown & { depositAppliedCents: number }) | null = doc ? { ...invoiceBooklet(doc), depositAppliedCents: doc.depositAppliedCents } : info ? { ...info.booklet, depositAppliedCents: info.depositAppliedCents } : null;
@@ -81,7 +82,10 @@ export function InvoiceRecordForm({ type, mode }: { type: DocTypeInfo; mode: For
     ? `${r.number} is cancelled. Record the invoice for the release that replaced it.`
     : r?.invoice && !ownInvoice ? `${r.number} already has its invoice: no. ${r.invoice.invoiceNumber} (${r.invoice.number}). Cancel that one first to record another.` : '';
   const errors = [...typed.errors, ...(printed.error ? [printed.error] : []), ...(blocked ? [blocked] : [])];
-  const record = () => rec.ask(typed.input, errors, printed.businessDate);
+  // Recording again asks the password first (the accountant only, the owner's request, Dec 2026).
+  const record = () => (again && errors.length === 0
+    ? password.ask(`Record ${again.number} again`, () => rec.ask(typed.input, errors, printed.businessDate))
+    : rec.ask(typed.input, errors, printed.businessDate));
 
   if (rec.gate) return rec.gate;
   return (
@@ -89,7 +93,7 @@ export function InvoiceRecordForm({ type, mode }: { type: DocTypeInfo; mode: For
       <div className="space-y-4">
         <h1 className="text-2xl font-semibold">{rec.title('New invoice record')}</h1>
         {rec.top}
-        {again && <Notice tone="note">Recording {again.number} again, cancelled by mistake: the same invoice no. {again.invoiceNumber} and its releases. Tick any later release of this job order that the same paper invoice covers. Use this only when the paper invoice still stands.</Notice>}
+        {again && <Notice tone="note">Recording {again.number} again, cancelled by mistake: the same invoice no. {again.invoiceNumber} and its releases. Tick any later release of this job order that the same paper invoice covers. Use this only when the paper invoice still stands. Only the accountant can do this, with their password.</Notice>}
         <Panel title="Release">
           <ReleasePicker value={r} preset={preset} onChange={(x) => void choose(x)} />
           {blocked && <Notice tone="warning">{blocked}</Notice>}
@@ -113,7 +117,7 @@ export function InvoiceRecordForm({ type, mode }: { type: DocTypeInfo; mode: For
         <div className="space-y-4">
           {figures ? <Booklet b={figures} depositAppliedCents={figures.depositAppliedCents} /> : <Panel title="So far"><p className="text-sm text-slate-500">Pick the release to see what to write on the booklet.</p></Panel>}
           {live && <p className="text-sm">{live.summary}</p>}
-          {live?.issues.map((i) => <Notice key={i.code + i.field} tone={i.level}>{i.message}</Notice>)}
+          {live?.issues.filter((i) => i.code !== 'AGAIN_PASSWORD').map((i) => <Notice key={i.code + i.field} tone={i.level}>{i.message}</Notice>)}
         </div>
         <SalesActions total={figures?.grossCents} label="Total">
           <Button tone="primary" disabled={!type.canPost || !!blocked} onClick={record} title="Ctrl+Enter">Record</Button>
@@ -121,6 +125,7 @@ export function InvoiceRecordForm({ type, mode }: { type: DocTypeInfo; mode: For
         </SalesActions>
       </div>
       {rec.dialog}
+      {password.dialog}
     </form>
   );
 }

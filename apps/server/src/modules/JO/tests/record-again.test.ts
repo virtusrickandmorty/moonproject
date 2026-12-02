@@ -1,11 +1,12 @@
 /**
  * Recording a cancelled invoice record again (the owner's request, Nov 2026: an invoice record was cancelled by mistake
  * while its paper invoice still stands, and its number could not be used again). The new record keeps the booklet number
- * and the releases, names the cancelled one, needs a reason and the right to cancel invoices, and is done once.
+ * and the releases, names the cancelled one, needs a reason, and is done once, by the accountant only with their password
+ * typed again (the owner's request, Dec 2026).
  * Made-up customers only.
  */
 import { beforeEach, expect, it } from 'vitest';
-import { cashPlaceId, createTestEnv, encoderOwnDefaults, idem, type Client, type TestEnv } from '../../../../test/helpers.ts';
+import { PASSWORD, cashPlaceId, createTestEnv, encoderOwnDefaults, idem, type Client, type TestEnv } from '../../../../test/helpers.ts';
 import { runInvariants } from '../../../engine/ledger/invariants.ts';
 import { invoiceNumbersBetween, joMoney, releasesAwaitingInvoice } from '../public.ts';
 import { seedCustomers } from './cus-fixture.ts';
@@ -15,6 +16,7 @@ beforeEach(async () => {
   env = await createTestEnv(); encoderOwnDefaults(env);
   encoder = await env.as('encoder');
   accountant = await env.as('accountant');
+  expect((await accountant.post('/api/auth/step-up', { password: PASSWORD })).statusCode).toBe(200); // recording again needs it
   c = seedCustomers(env.db, encoder.userId);
   CASH = cashPlaceId(env.db, '1101');
 });
@@ -73,7 +75,7 @@ it('records a cancelled invoice again with its number and releases, and counts t
   expect(codes((await accountant.post(`${IR}/preview`, { input: again })).json().issues)).toEqual(expect.arrayContaining(['AGAIN_DONE', 'INVOICE_USED']));
 });
 
-it('keeps the number and releases, and needs a reason and the right to cancel invoices', async () => {
+it('keeps the number and releases, and needs a reason, the accountant and their password again', async () => {
   const { first, second, id, input } = await invoicedThenCancelled();
   const again = { ...input, againOf: id, note: 'Cancelled by mistake' };
   expect(codes((await accountant.post(`${IR}/preview`, { input: { ...again, invoiceNumber: '0902' } })).json().issues)).toContain('AGAIN_NUMBER');
@@ -81,7 +83,12 @@ it('keeps the number and releases, and needs a reason and the right to cancel in
   expect(codes((await accountant.post(`${IR}/preview`, { input: { ...again, releaseId: first.id, alsoReleaseIds: [second.id] } })).json().issues)).toEqual([]); // same releases, any order
   const { note: _, ...noNote } = again;
   expect(codes((await accountant.post(`${IR}/preview`, { input: noNote })).json().issues)).toContain('AGAIN_NOTE');
-  expect(codes((await encoder.post(`${IR}/preview`, { input: again })).json().issues)).toContain('AGAIN_PERMISSION');
+  expect(codes((await encoder.post(`${IR}/preview`, { input: again })).json().issues)).toContain('AGAIN_ACCOUNTANT');
+  const owner = await env.as('owner');
+  await owner.post('/api/auth/step-up', { password: PASSWORD });
+  expect(codes((await owner.post(`${IR}/preview`, { input: again })).json().issues)).toContain('AGAIN_ACCOUNTANT');
+  const fresh = await env.as('accountant'); // signed in again, the password not typed again yet
+  expect(codes((await fresh.post(`${IR}/preview`, { input: again })).json().issues)).toEqual(['AGAIN_PASSWORD']);
 });
 
 it('records again only a cancelled invoice record', async () => {
