@@ -35,9 +35,9 @@ import type { DocTypeDef } from '../../../engine/documents/registry.ts';
 import type { DraftLine } from '../../../engine/ledger/post.ts';
 import { lastAuditAt } from '../../../engine/audit.ts';
 import { PAY_GROUPS, employee as employeeOf, employeesInGroup, markPaidDays, markSilPaid, paidDaysBetween, silPaidBy, type PayGroup } from '../../EMP/public.ts';
-import { advanceOf, advanceSchedule } from '../../CA/public.ts';
+import { advanceOf, advanceSchedule, applyPayroll } from '../../CA/public.ts';
 import { clearAssignmentsPaidBy, markAssignmentPaid, pieceWork } from '../../PRD/public.ts';
-import { TAX_FREQUENCY, isWeekly, payFrom, periodEndOf, periodRuleOf, semiStartOf, weekStartOf, workOut, type FinalPay, type RunEmployee, type RunLine, type RunCharge, type RunDeduction, type RunLoan, type YearEnd } from '../run-calc.ts';
+import { TAX_FREQUENCY, isWeekly, payFrom, periodEndOf, periodRuleOf, semiStartOf, weekStartOf, workOut, type FinalPay, type RunEmployee, type RunLine, type RunCharge, type RunCaAdvance, type RunDeduction, type RunLoan, type YearEnd } from '../run-calc.ts';
 import { KIND_LABEL, LOAN_ACCOUNT, govLoan, loanInMonth, shortCents, type Agency } from '../loans.ts';
 import { yearEndDoneBy } from '../year-end.ts';
 
@@ -269,6 +269,8 @@ export const runDoc: DocTypeDef<RunInput, Run> = {
     const charge = db.prepare('INSERT INTO pay_run_charges (run_employee_id, charge_id, charge_number, what, amount_cents, left_after_cents) VALUES (?, ?, ?, ?, ?, ?)');
     const deduction = db.prepare('INSERT INTO pay_run_deductions (run_employee_id, line_no, goes_to, reason, wanted_cents, amount_cents) VALUES (?, ?, ?, ?, ?, ?)');
     const final = db.prepare('INSERT INTO pay_run_final (run_employee_id, separated_on, ca_left_cents, loans_left_cents) VALUES (?, ?, ?, ?)');
+    const caAdvance = db.prepare(`INSERT INTO pay_run_ca_advances (run_employee_id, advance_id, advance_number, given_on, amount_cents, installment_cents, deducted_cents, left_after_cents)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
     for (const id of doc.lateAdvances ?? []) db.prepare('INSERT INTO pay_run_late_advances (document_id, advance_id) VALUES (?, ?)').run(h.documentId, id);
     for (const e of doc.employees) {
       const id = newId();
@@ -276,6 +278,9 @@ export const runDoc: DocTypeDef<RunInput, Run> = {
         e.sssErCents, e.sssEcCents, e.phicBasisCents, e.phicEeCents, e.phicErCents, e.hdmfEeCents, e.hdmfErCents, e.eeShortCents, e.wtaxCents, e.caCents, e.caOverrideCents,
         e.thirteenthCents, e.netCents + e.loanCents + e.chargeCents + e.deductionCents - e.wtaxRefundCents, e.loanCents, e.wtaxRefundCents, e.chargeCents, e.deductionCents); // net_cents: before loans, charges, other deductions and the refund (migrations 0003, 0004, 0009, 0010)
       for (const c of e.charges) charge.run(id, c.chargeId, c.number, c.what, c.amountCents, c.leftAfterCents);
+      for (const a of e.caAdvances ?? []) caAdvance.run(id, a.advanceId, a.number, a.givenOn, a.amountCents, a.installmentCents, a.deductedCents, a.leftAfterCents);
+      // The deduction repays those advances (the owner's request, Dec 2026).
+      applyPayroll(db, h.documentId, e.employeeId, (e.caAdvances ?? []).map((a) => ({ advanceId: a.advanceId, amountCents: a.deductedCents })));
       for (const d of e.deductions) deduction.run(id, d.lineNo, d.goesTo, d.reason, d.wantedCents, d.amountCents);
       const y = e.yearEnd;
       if (y) yearEnd.run(id, y.year, y.taxableCents, y.benefitsTaxableCents, y.annualTaxCents, y.withheldBeforeCents, y.deficiencyCents, y.withheldCents, y.refundCents);
@@ -357,6 +362,7 @@ export const runDoc: DocTypeDef<RunInput, Run> = {
     const loanRows = db.prepare('SELECT * FROM pay_run_loans WHERE run_employee_id = ? ORDER BY rowid');
     const yearEndRow = db.prepare('SELECT * FROM pay_run_year_end WHERE run_employee_id = ?');
     const chargeRows = db.prepare('SELECT * FROM pay_run_charges WHERE run_employee_id = ? ORDER BY rowid');
+    const caRows = db.prepare('SELECT * FROM pay_run_ca_advances WHERE run_employee_id = ? ORDER BY rowid');
     const deductionRows = db.prepare('SELECT * FROM pay_run_deductions WHERE run_employee_id = ? ORDER BY line_no');
     const employees: RunEmployee[] = (db.prepare('SELECT * FROM pay_run_employees WHERE document_id = ? ORDER BY rowid').all(documentId) as DbRow[]).map((e) => ({
       employeeId: e.employee_id, code: e.employee_code, name: e.employee_name, costCentre: e.cost_centre, payType: e.pay_type, isMwe: e.is_mwe === 1,
@@ -376,7 +382,10 @@ export const runDoc: DocTypeDef<RunInput, Run> = {
           ...(l.reason ? { reason: l.reason } : {}), balanceAfterCents: l.balance_after_cents,
         }),
       ),
-      caCents: e.ca_cents, caOverrideCents: e.ca_override_cents, thirteenthCents: e.thirteenth_cents, netCents: e.net_cents - e.loan_cents - e.charge_cents - e.deduction_cents + e.wtax_refund_cents,
+      caCents: e.ca_cents, caOverrideCents: e.ca_override_cents,
+      ...((rows) => (rows.length ? { caAdvances: rows.map((a): RunCaAdvance => ({ advanceId: a.advance_id, number: a.advance_number, givenOn: a.given_on, amountCents: a.amount_cents,
+        installmentCents: a.installment_cents, deductedCents: a.deducted_cents, leftAfterCents: a.left_after_cents })) } : {}))(caRows.all(e.id) as DbRow[]),
+      thirteenthCents: e.thirteenth_cents, netCents: e.net_cents - e.loan_cents - e.charge_cents - e.deduction_cents + e.wtax_refund_cents,
       chargeCents: e.charge_cents, deductionCents: e.deduction_cents,
       deductions: (deductionRows.all(e.id) as DbRow[]).map((d): RunDeduction => ({ lineNo: d.line_no, goesTo: d.goes_to, reason: d.reason, wantedCents: d.wanted_cents, amountCents: d.amount_cents })),
       charges: (chargeRows.all(e.id) as DbRow[]).map((c): RunCharge => ({ chargeId: c.charge_id, number: c.charge_number, what: c.what, amountCents: c.amount_cents, leftAfterCents: c.left_after_cents })),

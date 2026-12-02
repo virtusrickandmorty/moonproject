@@ -3,7 +3,8 @@
  * deductions a payslip lists. Pure, so they are tested without a browser; the server works everything out again.
  */
 import { formatPeso as peso } from '@moonproject/shared';
-import type { LoanKind, PayDeductionGoesTo, PayEmployee, PayGroup, PayLine, PayLoan, PayRunInput, PayThirteenthInput, Payslips, PriorAmounts } from '../../api.ts';
+import { showDate } from '../../components/ui.tsx';
+import type { LoanKind, PayCaAdvance, PayDeductionGoesTo, PayEmployee, PayGroup, PayLine, PayLoan, PayRunInput, PayThirteenthInput, Payslips, PriorAmounts } from '../../api.ts';
 import { cents } from '../COL/money.ts';
 
 export const GROUP_LABEL: Record<PayGroup, string> = { WEEKLY_PIECE: 'Weekly (piece rate)', WEEKLY_DAILY: 'Weekly (daily paid)', SEMI_DAILY: 'Semi-monthly (daily paid)', SEMI_MONTHLY: 'Semi-monthly (monthly staff)' };
@@ -123,6 +124,13 @@ export function deductionsOf(e: PayEmployee): [string, number][] {
   ];
   return rows.filter(([, c]) => c !== 0);
 }
+
+/**
+ * One cash advance behind a payroll's deduction, in words (the owner's request, Dec 2026): "CA-000012, given Nov 20, 2026
+ * (₱2,000.00, ₱500.00 a payroll): ₱500.00 now, ₱1,500.00 left". Recorded, the payroll repays it by that much.
+ */
+export const caAdvanceText = (a: PayCaAdvance) =>
+  `${a.number}, given ${showDate(a.givenOn)} (${peso(a.amountCents)}, ${peso(a.installmentCents)} a payroll): ${a.deductedCents > 0 ? `${peso(a.deductedCents)} now` : 'nothing this payroll (the pay allows no more)'}, ${peso(a.leftAfterCents)} left`;
 
 /** What the payslip says is left of each loan deducted: "SSS salary loan 0301-555-01: ₱16,500.00 left". */
 export const loansLeft = (e: PayEmployee): [string, number][] => (e.loans ?? []).filter((l) => l.amountCents > 0).map((l) => [loanLabel(l), l.balanceAfterCents]);

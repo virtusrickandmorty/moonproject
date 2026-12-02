@@ -124,7 +124,7 @@ describe('write-off golden (D5 CA-WO)', () => {
     const wo = w.record(writeoffDoc, input);
     expect(wo.number).toBe('CAW-000001');
     expect(journal(w.env, wo.id)).toEqual(['1210 Cr 1,000.00', '6990 Dr 1,000.00']);
-    expect(advanceSchedule(w.db, ana)).toMatchObject({ outstandingCents: 0, open: [], settlements: [{ kind: 'writeoff', businessDate: '2026-10-05', amountCents: 100_000, balanceAfterCents: 0 }] });
+    expect(advanceSchedule(w.db, ana)).toMatchObject({ outstandingCents: 0, open: [], settlements: [{ kind: 'payroll', amountCents: 100_000, balanceAfterCents: 100_000 }, { kind: 'writeoff', businessDate: '2026-10-05', amountCents: 100_000, balanceAfterCents: 0 }] }); // the payroll repays it too (Dec 2026)
     expect(writeoffDoc.toInput(writeoffDoc.load(w.db, wo.id))).toEqual({ ...input, amountCents: 100_000 });
     clean(w.db);
 
@@ -153,7 +153,7 @@ describe('refusals', () => {
     // The run dated at the period's end (PAY-1) deducts only the ₱500 the repayment of 1 October leaves.
     const run = w.recordOn(runDoc, { payGroup: 'SEMI_DAILY', periodStart: '2026-09-16' }, '2026-09-30');
     expect(runDoc.load(w.db, run.id).employees[0]!.caCents).toBe(50_000);
-    expect(advanceSchedule(w.db, ana).settlements).toMatchObject([{ documentId: r.id, balanceAfterCents: 0 }]); // after the run of 30 September
+    expect(advanceSchedule(w.db, ana).settlements).toMatchObject([{ documentId: run.id, kind: 'payroll', balanceAfterCents: 150_000 }, { documentId: r.id, balanceAfterCents: 0 }]); // after the run of 30 September
     // Dated 30 September, ₱1,500 was owed that day, but taking any of it would leave the run and the repayment after it uncovered.
     const ctx = { db: w.db, businessDate: '2026-09-30', at: '', userId: w.userId, can: () => true };
     expect(codes(repaymentDoc.validate(repaymentDoc.compute({ employeeId: ana, cashPlaceId: cash, amountCents: 1 }, ctx), ctx))).toEqual(['NOTHING_OWED']);

@@ -10,9 +10,9 @@ import { TickBar } from '../../components/charts.tsx';
 import type { ViewParts } from '../../generic/DocView.tsx';
 import { Link } from '../../router.tsx';
 import { docPath } from '../../shell/menu.ts';
-import { GROUP_LABEL, deductionsOf, finalPayText, loansLeft, qtyText, thirteenthText, yearEndDetail, yearEndText } from './run.ts';
+import { GROUP_LABEL, caAdvanceText, deductionsOf, finalPayText, loansLeft, qtyText, thirteenthText, yearEndDetail, yearEndText } from './run.ts';
 import type { PayRunDoc, PayThirteenthDoc } from '../../api.ts';
-import { Earnings, PayDetails, PayTotal, ThirteenthCalculation } from './entry.tsx';
+import { CaAdvances, Earnings, PayDetails, PayTotal, ThirteenthCalculation } from './entry.tsx';
 
 /** The "Final pay" badge of an employee separated within the run's period. */
 export const FinalBadge = () => <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-900">Final pay</span>;
@@ -51,6 +51,7 @@ function RunParts({ d }: { d: DocDetail }) {
           <PayDetails title="Earnings and deductions">
             <Earnings lines={e.lines} />
             {deductionsOf(e).map(([label, amount]) => <div key={label} className="flex justify-between gap-3 text-sm"><span>Less {label}</span><span className="tabular-nums">{peso(amount)}</span></div>)}
+            <CaAdvances list={e.caAdvances} />
             {e.yearEnd && <p className="text-sm">Year-end tax: {yearEndText(e)}</p>}
           </PayDetails>
           {e.final && <p className="text-xs text-slate-600">{finalPayText(e)}{e.yearEnd && ' · year-end tax: ' + yearEndText(e)}</p>}
@@ -137,6 +138,7 @@ export function PayslipCard({ p, e, company = null }: { p: PayslipData; e: Paysl
   const amount = `${cell} whitespace-nowrap pl-3 text-right tabular-nums`;
   const notes = [
     `Cash advance still owed ${peso(e.caBalanceAfterCents)}`,
+    ...(e.caAdvances ?? []).filter((a) => a.deductedCents > 0).map(caAdvanceText),
     ...loansLeft(e).map(([label, c]) => `${label}: ${peso(c)} left`),
     ...(e.charges ?? []).map((c) => `Damage charge ${c.number}: ${peso(c.leftAfterCents)} left`),
     ...(e.eeShortCents > 0 ? [`${peso(e.eeShortCents)} of government shares carried to the next payroll`] : []),

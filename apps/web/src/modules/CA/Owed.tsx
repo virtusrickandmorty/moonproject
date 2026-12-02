@@ -13,7 +13,7 @@ import { useLiveReload } from '../../live.ts';
 import { Paged } from '../../components/RowPages.tsx';
 
 const link = 'rounded-md bg-white px-3 py-2 text-sm font-medium ring-1 ring-slate-300 hover:bg-slate-100';
-const KIND = { repayment: 'Paid back', writeoff: 'Written off' } as const;
+const KIND = { repayment: 'Paid back', writeoff: 'Written off', payroll: 'Payroll deduction' } as const;
 
 export function CaOwed() {
   const [rows, setRows] = useState<CaOwing[] | null>(null);
@@ -77,14 +77,14 @@ export function CaEmployeePage({ me, docTypes, params }: { me: Me; docTypes: Doc
         )}
       </Panel>
       <Panel title="Paid back and written off">
-        {s.settlements.length === 0 ? <p className="text-sm text-slate-500">Nothing yet; payroll deductions show on the payslips.</p> : (
+        {s.settlements.length === 0 ? <p className="text-sm text-slate-500">Nothing yet. Payroll deductions recorded before December 2026 show on the payslips only.</p> : (
           <table className="w-full text-sm">
             <thead className="text-left text-slate-500"><tr><th>Date</th><th>Document</th><th /><th className="text-right">Amount</th><th className="text-right">Owed after</th></tr></thead>
             <tbody>
               {s.settlements.map((x) => (
                 <tr key={x.documentId} className="border-t border-slate-100">
                   <td className="py-1">{showDate(x.businessDate)}</td>
-                  <td><Link to={docPath(`ca.${x.kind}`, `/${x.documentId}`)} className="underline">{x.number}</Link></td>
+                  <td><Link to={docPath(x.kind === 'payroll' ? 'pay.run' : `ca.${x.kind}`, `/${x.documentId}`)} className="underline">{x.number}</Link></td>
                   <td>{KIND[x.kind]}{x.advanceNumber && <span className="text-slate-500"> · for {x.advanceNumber}</span>}</td>
                   <td className="text-right tabular-nums">{peso(x.amountCents)}</td><td className="text-right tabular-nums">{peso(x.balanceAfterCents)}</td>
                 </tr>

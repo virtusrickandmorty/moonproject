@@ -601,10 +601,14 @@ export interface PayPieceWork {
   jobOrder: string; item: string; step: string; workDate: string; rowKind: 'work' | 'rework' | 'correction';
   wearers: { name: string; size: string | null; pieces: number }[];
 }
+/** One cash advance behind a payroll's deduction. */
+export interface PayCaAdvance { advanceId: string; number: string; givenOn: string; amountCents: number; installmentCents: number; deductedCents: number; leftAfterCents: number }
 export interface PayEmployee {
   employeeId: string; code: string; name: string; costCentre: string; payType: string; isMwe: boolean; lines: PayLine[]; grossCents: number; pieceCents: number; taxableCents: number;
   sssMscCents: number; sssEeCents: number; sssErCents: number; sssEcCents: number; phicEeCents: number; phicErCents: number; hdmfEeCents: number; hdmfErCents: number;
   eeShortCents: number; wtaxCents: number; loanCents?: number; loans?: PayLoan[]; caCents: number; caOverrideCents: number | null; thirteenthCents: number; netCents: number;
+  /** The cash advances the deduction pays, oldest first, with the day each was given and what is left after (Dec 2026). */
+  caAdvances?: PayCaAdvance[];
   /** Damage or loss charges taken back on this run (CA ca.charge), and what is left of each after it. */
   chargeCents?: number; charges?: { chargeId: string; number: string; what: string; amountCents: number; leftAfterCents: number }[];
   /** Other deductions typed on the run: what was asked (wanted) and what the pay allowed (amount). */
@@ -698,7 +702,7 @@ export interface ReleaseRow {
 export interface CaStatus {
   employeeId: string; name: string; active: boolean; outstandingCents: number; installmentCents: number; open: { documentId: string; number: string; amountCents: number; installmentCents: number; openCents: number }[];
   /** Repayments (CAR-) and write-offs (CAW-) still recorded, oldest first, with what was owed right after each. */
-  settlements: { documentId: string; number: string; kind: 'repayment' | 'writeoff'; businessDate: string; amountCents: number; balanceAfterCents: number; /** the advance a repayment was applied to */ advanceNumber?: string }[];
+  settlements: { documentId: string; number: string; kind: 'repayment' | 'writeoff' | 'payroll'; businessDate: string; amountCents: number; balanceAfterCents: number; /** the advance a repayment was applied to; a payroll's, all it paid */ advanceNumber?: string }[];
 }
 export interface CaOwing { employeeId: string; name: string; owedCents: number }
 export interface ActiveEmployee { id: string; code: string; name: string; costCentre: string }
