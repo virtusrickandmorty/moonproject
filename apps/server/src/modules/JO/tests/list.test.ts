@@ -1,6 +1,6 @@
 /** The job order list: the document list's rows with each balance due, and a search that reads what was ordered. */
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createTestEnv, idem, type Client, type TestEnv } from '../../../../test/helpers.ts';
+import { cashPlaceId, createTestEnv, idem, type Client, type TestEnv } from '../../../../test/helpers.ts';
 import { seedCustomers } from './cus-fixture.ts';
 import { searchWords } from '../list.ts';
 
@@ -40,6 +40,29 @@ describe('job order list', () => {
     }
     expect(rows[0]).toMatchObject({ status: 'cancelled', balanceDueCents: 0 });
     expect((await list('?status=posted&limit=1')).map((r) => r.number)).toEqual([second.number]);
+  });
+
+  it('Unpaid balance: only recorded orders with something left to pay, with the search, counts and paging (the owner request, Dec 2026)', async () => {
+    const paid = await jobOrder(['Team jersey set'], 50_000);
+    const part = await jobOrder(['Polo shirt'], 30_000);
+    const owing = await jobOrder(['Polo shirt, navy'], 20_000);
+    const cancelled = await jobOrder(['Cap'], 10_000);
+    expect((await encoder.post(`/api/docs/jo.job_order/${cancelled.id}/cancel`, { reason: 'Customer changed their mind' }, idem())).statusCode).toBe(200);
+    const pay = async (jobOrderId: string, amountCents: number, crNumber: string) => {
+      const input = { customerId: c.school, crNumber, applications: [{ jobOrderId, amountCents }], tenders: [{ cashPlaceId: cashPlaceId(env.db, '1101'), amountCents }] };
+      expect((await encoder.post('/api/docs/col.collection/post', { input, expectedTotalCents: amountCents }, idem())).statusCode).toBe(200);
+    };
+    await pay(paid.id, 100_000, '7001');
+    await pay(part.id, 20_000, '7002');
+
+    expect((await list('?unpaid=1')).map((r) => [r.number, r.balanceDueCents])).toEqual([[owing.number, 40_000], [part.number, 40_000]]);
+    expect((await encoder.get('/api/jo/list/counts?unpaid=1')).json()).toEqual({ all: 2, posted: 2, cancelled: 0 });
+    expect((await list('?unpaid=1&q=navy')).map((r) => r.number)).toEqual([owing.number]);
+    expect((await encoder.get('/api/jo/list/counts?unpaid=1&q=jersey')).json()).toEqual({ all: 0, posted: 0, cancelled: 0 });
+    expect(await list('?unpaid=1&status=cancelled')).toEqual([]);
+    // A page holds the unpaid ones only, up to its size.
+    expect((await list('?unpaid=1&limit=1')).map((r) => r.number)).toEqual([owing.number]);
+    expect((await encoder.get('/api/jo/list?unpaid=yes')).statusCode).toBe(400);
   });
 
   it('finds an order by words of its items, in any order, plural or singular, hyphenated or not', async () => {

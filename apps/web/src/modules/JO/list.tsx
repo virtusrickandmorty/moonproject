@@ -17,7 +17,10 @@ import { QuickAction, type ListColumn, type ListSource } from '../../generic/Doc
 
 const row = (r: DocHeader) => r as JoListRow;
 
-export const jobOrderSource: ListSource = { list: (q) => api.joList(q), counts: (q) => api.joListCounts(q) };
+/** The list's own on/off filter is Unpaid balance (the owner's request, Dec 2026): the server's `unpaid`. */
+const unpaidOf = <Q extends { flag?: '1' }>({ flag, ...q }: Q) => ({ ...q, ...(flag ? { unpaid: '1' as const } : {}) });
+export const jobOrderSource: ListSource = { list: (q) => api.joList(unpaidOf(q)), counts: (q) => api.joListCounts(unpaidOf(q)) };
+export const JOB_ORDER_UNPAID = { label: 'Unpaid balance', title: 'Only the job orders with a balance left to pay' };
 
 export const jobOrderColumns: ListColumn[] = [{
   head: 'Balance', figure: true,

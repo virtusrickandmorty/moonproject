@@ -165,7 +165,8 @@ export interface DocHeader {
   id: string; number: string; businessDate: string; status: 'posted' | 'cancelled'; totalCents: number; summary: string; postedAt: string;
   cancelledAt: string | null; cancelReason: string | null; replacesId: string | null; replacedById: string | null;
 }
-export interface DocListFilters { q?: string; from?: string; to?: string }
+/** `flag`: a list's own on/off filter, when it has one (the job orders' Unpaid balance, the owner's request, Dec 2026). */
+export interface DocListFilters { q?: string; from?: string; to?: string; flag?: '1' }
 export interface DocCounts { all: number; posted: number; cancelled: number }
 /** A job order list row: `balanceDueCents` (0 once cancelled), the item a search found its words in, and its releases waiting for their invoice. */
 export interface JoListRow extends DocHeader {
@@ -1423,10 +1424,10 @@ export function createApi(fetchImpl: Fetch = (url, init) => fetch(url, init)) {
     unappliedDeposits: () => call<{ days: number; rows: UnappliedDepositRow[] }>('GET', '/api/col/unapplied-deposits'),
     joStatus: (id: string) => call<JoStatus>('GET', `/api/jo/orders/${encodeURIComponent(id)}/status`),
     /** The job order list: the document list's rows with each balance due; its search also reads what was ordered. */
-    joList: (q: DocListFilters & { status?: string; before?: string; limit?: number } = {}) =>
+    joList: (q: Omit<DocListFilters, 'flag'> & { unpaid?: '1'; status?: string; before?: string; limit?: number } = {}) =>
       call<JoListRow[]>('GET', `/api/jo/list?${new URLSearchParams(Object.entries(q).filter(([, v]) => v).map(([k, v]) => [k, String(v)]))}`),
     joListSummary: () => call<JoListSummary>('GET', '/api/jo/list/summary'),
-    joListCounts: (q: DocListFilters = {}) =>
+    joListCounts: (q: Omit<DocListFilters, 'flag'> & { unpaid?: '1' } = {}) =>
       call<DocCounts>('GET', `/api/jo/list/counts?${new URLSearchParams(Object.entries(q).filter(([, v]) => v).map(([k, v]) => [k, String(v)]))}`),
     joDpInfo: (id: string) => call<DpInfo>('GET', `/api/jo/orders/${encodeURIComponent(id)}/dp-info`),
     joPickOrders: (q: string) => call<JoPick[]>('GET', `/api/jo/pick/orders?${new URLSearchParams({ q })}`),

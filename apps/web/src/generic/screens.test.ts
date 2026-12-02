@@ -219,3 +219,19 @@ it('tax register callers also request the chosen report size without changing th
   choosePageRows(100, render().goto); await flush();
   expect(load).toHaveBeenLastCalledWith('2026-09-01', '2026-09-30', { limit: 100, offset: 0 });
 });
+
+it('a list with its own on/off filter (the job orders\' Unpaid balance) sends flag=1 while it is on, and Clear filters turns it off', async () => {
+  const source = { list: vi.fn().mockResolvedValue([row()]), counts: vi.fn().mockResolvedValue({ all: 1, posted: 1, cancelled: 0 }) };
+  vi.spyOn(api, 'drafts').mockResolvedValue([]);
+  const render = harness(() => DocList({ type, source, flag: { label: 'Unpaid balance', title: 'Only the job orders with a balance left to pay' } })); render(); await flush();
+  expect(source.list).toHaveBeenLastCalledWith(expect.not.objectContaining({ flag: '1' }));
+  const toggle = () => nodes(render()).find((n) => n.type === 'button' && words(n.props.children) === 'Unpaid balance')!;
+  expect(toggle().props['aria-pressed']).toBe(false);
+  toggle().props.onClick(); render(); await flush();
+  expect(toggle().props['aria-pressed']).toBe(true);
+  expect(source.list).toHaveBeenLastCalledWith(expect.objectContaining({ flag: '1' }));
+  expect(source.counts).toHaveBeenLastCalledWith(expect.objectContaining({ flag: '1' }));
+  button(render(), 'Clear filters').props.onClick(); render(); await flush();
+  expect(toggle().props['aria-pressed']).toBe(false);
+  expect(source.list).toHaveBeenLastCalledWith(expect.not.objectContaining({ flag: '1' }));
+});
