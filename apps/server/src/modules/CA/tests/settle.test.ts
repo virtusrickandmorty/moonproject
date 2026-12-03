@@ -183,7 +183,7 @@ describe('refusals', () => {
     expect((await encoder.get('/api/ca/writeoff-accounts')).statusCode).toBe(403);
     const rep = await encoder.post('/api/docs/ca.repayment/post', { input: { employeeId: ana, cashPlaceId: cash, amountCents: 20_000 }, expectedTotalCents: 20_000 }, idem());
     expect(rep.json()).toMatchObject({ number: 'CAR-000001' });
-    expect((await encoder.get('/api/ca/employees')).json()).toEqual([{ employeeId: ana, name: 'Ana Tahi', owedCents: 180_000 }]);
+    expect((await encoder.get('/api/ca/employees')).json()).toEqual([{ employeeId: ana, name: 'Ana Tahi', owedCents: 180_000, givenCents: 200_000, paidCents: 20_000, lastDate: '2026-09-30' }]);
     expect((await encoder.get(`/api/ca/employees/${ana}`)).json()).toMatchObject({ outstandingCents: 180_000, settlements: [{ number: 'CAR-000001', balanceAfterCents: 180_000 }] });
 
     const accountant = await w.env.as('accountant');

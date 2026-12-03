@@ -1,4 +1,5 @@
 /** The repayment and write-off screens' rules, where they are registered, and the web client against the real server. */
+import { addUp, everyAdvance, statementText } from './Owed.tsx';
 import { describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { PASSWORD, cashPlaceId, createTestEnv, createUser } from '../../../../server/test/helpers.ts';
@@ -51,7 +52,7 @@ describe('web client for repayments and write-offs', () => {
     const cash = cashPlaceId(env.db, '1101');
     const ca = { employeeId: ana, cashPlaceId: cash, amountCents: 200_000, installmentCents: 100_000 };
     await api.post('ca.advance', ca, (await api.preview('ca.advance', ca)).totalCents, key());
-    expect(await api.caOwing()).toEqual([{ employeeId: ana, name: 'Ana Tahi', owedCents: 200_000 }]);
+    expect(await api.caOwing()).toEqual([{ employeeId: ana, name: 'Ana Tahi', owedCents: 200_000, givenCents: 200_000, paidCents: 0, lastDate: '2026-09-30' }]);
 
     const rep = repaymentInput({ ...emptyRepayment(ana), cashPlaceId: String(cash), amount: '500' }).input;
     expect((await api.post('ca.repayment', rep, (await api.preview('ca.repayment', rep)).totalCents, key())).number).toBe('CAR-000001');
@@ -65,6 +66,14 @@ describe('web client for repayments and write-offs', () => {
       name: 'Ana Tahi', active: true, outstandingCents: 0, open: [],
       settlements: [{ number: 'CAR-000001', kind: 'repayment', amountCents: 50_000, balanceAfterCents: 150_000 }, { number: 'CAW-000001', kind: 'writeoff', amountCents: 150_000, balanceAfterCents: 0 }],
     });
+    // The statement (Dec 2026): every change with what was owed after, and in words.
+    const st = (await api.caStatus(ana)).statement;
+    expect(st.map((l) => [l.kind, l.givenCents, l.paidCents, l.balanceAfterCents])).toEqual([['advance', 200_000, 0, 200_000], ['repayment', 0, 50_000, 150_000], ['writeoff', 0, 150_000, 0]]);
+    expect(st.map(statementText)).toEqual(['Cash advance given · ₱1,000.00 to be deducted each payroll', 'Paid back', 'Written off (will not be collected) · Left the shop; cannot be collected']);
+    expect(addUp(st)).toMatchObject({ given: { cents: 200_000, count: 1 }, repaid: { cents: 50_000, count: 1 }, writtenOff: { cents: 150_000, count: 1 }, owes: 0 });
     expect(await api.caOwing()).toEqual([]);
+    // Paid off, the name and history stay (Dec 2026): on the paid-off list, and every advance marked paid off.
+    expect(await api.caPaidOff()).toEqual([{ employeeId: ana, name: 'Ana Tahi', owedCents: 0, givenCents: 200_000, paidCents: 200_000, lastDate: '2026-09-30' }]);
+    expect(everyAdvance(await api.caStatus(ana)).map((a) => [a.number, a.givenCents, a.openCents])).toEqual([['CA-000001', 200_000, 0]]);
   });
 });

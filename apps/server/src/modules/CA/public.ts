@@ -35,14 +35,33 @@ function lowestFrom(db: Db, accountId: number, lines: string, key: string, asOf:
   return lowest;
 }
 
-/** Employees who owe on cash advances today (GL 1210 by party), by name: the ones a repayment or write-off can be for. */
-export function owing(db: Db): { employeeId: string; name: string; owedCents: number }[] {
+/**
+ * Employees who owe on cash advances today (GL 1210 by party), by name: the ones a repayment or write-off can be for.
+ * With what they were given in all and what came back (payroll, paid back, written off), cancelled records left out, and
+ * the day of the last change (the owner's request, Dec 2026: "break down the cash advance owed").
+ */
+export function owing(db: Db): { employeeId: string; name: string; owedCents: number; givenCents: number; paidCents: number; lastDate: string | null }[] {
+  return caLedgers(db, 'owedCents > 0');
+}
+
+/**
+ * Employees who had cash advances and owe nothing now (the owner's request, Dec 2026: "a history even after repaid";
+ * they left the list once paid off), the last change first: the day it was paid off.
+ */
+export function paidOff(db: Db): { employeeId: string; name: string; owedCents: number; givenCents: number; paidCents: number; lastDate: string | null }[] {
+  return caLedgers(db, 'owedCents <= 0 AND givenCents > 0').sort((a, b) => (b.lastDate ?? '').localeCompare(a.lastDate ?? '') || a.name.localeCompare(b.name));
+}
+
+function caLedgers(db: Db, having: string): { employeeId: string; name: string; owedCents: number; givenCents: number; paidCents: number; lastDate: string | null }[] {
   const rows = db
     .prepare(
-      `SELECT l.party_id AS employeeId, SUM(l.debit_cents - l.credit_cents) AS owedCents FROM journal_lines l JOIN journals j ON j.id = l.journal_id
-       WHERE l.account_id = ? AND j.sealed = 1 AND l.party_type = 'employee' GROUP BY l.party_id HAVING owedCents > 0`,
+      `SELECT l.party_id AS employeeId, SUM(l.debit_cents - l.credit_cents) AS owedCents,
+         SUM(CASE WHEN d.status = 'cancelled' THEN 0 ELSE l.debit_cents END) AS givenCents, SUM(CASE WHEN d.status = 'cancelled' THEN 0 ELSE l.credit_cents END) AS paidCents,
+         MAX(CASE WHEN d.status = 'cancelled' THEN NULL ELSE j.business_date END) AS lastDate
+       FROM journal_lines l JOIN journals j ON j.id = l.journal_id LEFT JOIN documents d ON d.id = j.source_id AND j.source_type = 'document'
+       WHERE l.account_id = ? AND j.sealed = 1 AND l.party_type = 'employee' GROUP BY l.party_id HAVING ${having}`,
     )
-    .all(resolveAccount(db, { role: 'EMP_ADVANCES' }).id) as { employeeId: string; owedCents: number }[];
+    .all(resolveAccount(db, { role: 'EMP_ADVANCES' }).id) as { employeeId: string; owedCents: number; givenCents: number; paidCents: number; lastDate: string | null }[];
   return rows.map((r) => ({ ...r, name: employee(db, r.employeeId)?.name ?? '?' })).sort((a, b) => a.name.localeCompare(b.name) || a.employeeId.localeCompare(b.employeeId));
 }
 
@@ -88,6 +107,65 @@ function settlements(db: Db, employeeId: string, asOf?: string): Settlement[] {
     if (s) { const { advanceNumber, ...rest } = s; out.push({ ...rest, balanceAfterCents: balance, ...(advanceNumber ? { advanceNumber } : {}) }); }
   }
   return out;
+}
+
+/**
+ * One change to what an employee owes on cash advances, as a passbook line (the owner's request, Dec 2026: "we cannot
+ * understand what is in there and how it happened"): an advance given, a payroll deduction, a payback, a write-off or an
+ * opening balance, with what was owed right after it. From GL 1210 itself, so the last line is what is owed.
+ */
+export interface StatementLine {
+  documentId: string | null; number: string; businessDate: string;
+  kind: 'advance' | 'opening' | 'payroll' | 'repayment' | 'writeoff' | 'other';
+  givenCents: number; paidCents: number; balanceAfterCents: number;
+  /** An advance's deduction each payroll. */ installmentCents?: number;
+  /** A payroll's period. */ periodStart?: string; periodEnd?: string;
+  /** The advances a payroll or a payback paid, when known (payrolls from December 2026). */ advances?: string;
+  /** The note, reason or bank reference typed on it. */ note?: string;
+}
+
+/**
+ * Everything that changed what an employee owes on cash advances, oldest first, cancelled records (and their reversals)
+ * left out: they cancel each other.
+ */
+export function caStatement(db: Db, employeeId: string): StatementLine[] {
+  const rows = db
+    .prepare(
+      `SELECT j.source_id AS sourceId, d.id AS documentId, d.doc_type AS docType, COALESCE(d.number, j.number) AS number, j.business_date AS businessDate, j.memo,
+         SUM(l.debit_cents) AS given, SUM(l.credit_cents) AS paid
+       FROM journal_lines l JOIN journals j ON j.id = l.journal_id LEFT JOIN documents d ON d.id = j.source_id AND j.source_type = 'document'
+       WHERE l.account_id = ? AND j.sealed = 1 AND l.party_type = 'employee' AND l.party_id = ? AND (d.id IS NULL OR d.status <> 'cancelled')
+       GROUP BY j.id ORDER BY j.business_date, j.created_at, j.number`,
+    )
+    .all(resolveAccount(db, { role: 'EMP_ADVANCES' }).id, employeeId) as
+    { documentId: string | null; docType: string | null; number: string; businessDate: string; memo: string | null; given: number; paid: number }[];
+  const advance = db.prepare('SELECT installment_cents AS installmentCents, note FROM ca_advances WHERE document_id = ?');
+  const repayment = db.prepare('SELECT r.reference, r.note, a.number AS advance FROM ca_repayments r LEFT JOIN documents a ON a.id = r.advance_id WHERE r.document_id = ?');
+  const writeoff = db.prepare('SELECT reason FROM ca_writeoffs WHERE document_id = ?');
+  const run = db.prepare('SELECT period_start AS periodStart, period_end AS periodEnd FROM pay_runs WHERE document_id = ?');
+  const runAdvances = db.prepare(`SELECT GROUP_CONCAT(a.advance_number, ', ') FROM pay_run_ca_advances a JOIN pay_run_employees e ON e.id = a.run_employee_id
+    WHERE e.document_id = ? AND e.employee_id = ? AND a.deducted_cents > 0`).pluck();
+  const text = (...v: (string | null | undefined)[]) => v.filter((x) => x && x.trim()).join(' · ') || undefined;
+  let balance = 0;
+  return rows.map((r) => {
+    balance += r.given - r.paid;
+    const base = { documentId: r.documentId, number: r.number, businessDate: r.businessDate, givenCents: r.given, paidCents: r.paid, balanceAfterCents: balance };
+    const id = r.documentId ?? '';
+    switch (r.docType) {
+      case 'ca.advance': { const a = advance.get(id) as { installmentCents: number; note: string | null } | undefined; return { ...base, kind: 'advance' as const, ...(a ? { installmentCents: a.installmentCents } : {}), ...(a?.note ? { note: a.note } : {}) }; }
+      case 'ca.opening': return { ...base, kind: 'opening' as const, ...(r.memo ? { note: r.memo } : {}) };
+      case 'pay.run': {
+        const p = run.get(id) as { periodStart: string; periodEnd: string } | undefined, paidOff = runAdvances.get(id, employeeId) as string | null;
+        return { ...base, kind: 'payroll' as const, ...(p ?? {}), ...(paidOff ? { advances: paidOff } : {}) };
+      }
+      case 'ca.repayment': {
+        const p = repayment.get(id) as { reference: string | null; note: string | null; advance: string | null } | undefined, note = text(p?.reference, p?.note);
+        return { ...base, kind: 'repayment' as const, ...(p?.advance ? { advances: p.advance } : {}), ...(note ? { note } : {}) };
+      }
+      case 'ca.writeoff': { const w = writeoff.get(id) as { reason: string } | undefined; return { ...base, kind: 'writeoff' as const, ...(w?.reason ? { note: w.reason } : {}) }; }
+      default: return { ...base, kind: r.documentId ? 'other' as const : 'opening' as const, ...(r.memo ? { note: r.memo } : {}) };
+    }
+  });
 }
 
 /** What standing payroll runs paid of an advance (ca_payroll_applied, Dec 2026): with the repayments, it pays it. */
