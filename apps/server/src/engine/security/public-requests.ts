@@ -5,6 +5,8 @@ import { requestRateLimiter } from './sessions.ts';
 
 export const PUBLIC_TRACK_REQUESTS = 20;
 export const PUBLIC_EVENT_REQUESTS = 60;
+/** "Still here" from open website pages, every half minute each (SHP activity): room for a family or an office on one network. */
+export const PUBLIC_PRESENCE_REQUESTS = 240;
 const SHOP_PAGES = new Set(['/', '/shop', '/services', '/about', '/support', '/checkout', '/orders', '/track', '/terms']);
 const isShopRoute = (url: string) => url.startsWith('/api/shp/') || url.startsWith('/api/sup/') || url === '/robots.txt' || url === '/sitemap.xml';
 
@@ -27,6 +29,7 @@ export function publicRequestLimits(app: FastifyInstance, clock: Clock): void {
   const tracking = requestRateLimiter(clock, PUBLIC_TRACK_REQUESTS, 10 * 60_000);
   // The website's visitor counting (SHP insights) has its own allowance, so it never uses up a shopper's.
   const counting = requestRateLimiter(clock, PUBLIC_EVENT_REQUESTS, 5 * 60_000);
+  const presence = requestRateLimiter(clock, PUBLIC_PRESENCE_REQUESTS, 5 * 60_000);
 
   // Order links: a whole team may answer from one school or office network, so more room than a shopper has.
   const links = requestRateLimiter(clock, 600, 5 * 60_000);
@@ -48,6 +51,7 @@ export function publicRequestLimits(app: FastifyInstance, clock: Clock): void {
     if (!isPublicShopRequest(req)) return;
     // The visitor's address: forwarded by the shop PC's own Cloudflare connector, else the socket's (app.ts trustProxy).
     if (req.routeOptions.url === '/api/shp/events') return counting(req.ip);
+    if (req.routeOptions.url === '/api/shp/presence') return presence(req.ip);
     all(req.ip);
     if (req.routeOptions.url === '/api/shp/track') tracking(req.ip);
     else if (req.method !== 'GET' && req.method !== 'HEAD') forms(req.ip);

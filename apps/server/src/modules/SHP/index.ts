@@ -11,6 +11,7 @@ import { shpSeoRoutes } from './seo.ts';
 import { shpSeasonRoutes } from './seasons.ts';
 import { shpSeasonEventRoutes } from './season-events.ts';
 import { shpInsightRoutes } from './insights.ts';
+import { shpActivityRoutes } from './activity.ts';
 import { valuationDoc } from './doctypes/valuation.ts';
 import { onForStockCheck, onJobOrderEdited, onStockPlace } from '../JO/public.ts';
 import { carryWorkOver, shpWorkRoutes, workOf } from './work-routes.ts';
@@ -54,5 +55,6 @@ export default defineModule({
     shpSeasonRoutes(app, deps);
     shpSeasonEventRoutes(app, deps);
     shpInsightRoutes(app, deps);
+    shpActivityRoutes(app, deps);
   },
 });

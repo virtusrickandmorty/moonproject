@@ -3,11 +3,14 @@
  * items they look at most). Anonymous counts from SHP insights: visitors and visits, the way from a product to an order,
  * visitors each day, the products looked at most, what was searched (and found nothing), where visitors came from,
  * their devices, the cities they visit from (Nov 2026) and the busiest hours. The charts use the dashboard's TrackChart; every figure is also in a table.
+ * What each visitor does (Dec 2026, VisitorActivity): who is on the website now, how visitors behave, and the latest
+ * visits step by step.
  */
 import { useEffect, useState } from 'react';
 import { userAway } from '../../live.ts';
 import { Loading, Notice } from '../../components/ui.tsx';
 import { TrackChart, niceTop } from '../../components/charts.tsx';
+import { Behaviour, Journeys, LiveNow, useActivity } from './VisitorActivity.tsx';
 
 interface Insights {
   from: string; to: string; days: number; visitors: number; visits: number; pageViews: number;
@@ -39,6 +42,8 @@ export function Visitors() {
   const [data, setData] = useState<Insights | null>(null);
   const [error, setError] = useState('');
   const [checked, setChecked] = useState<Date | null>(null);
+  const [visits, setVisits] = useState(30);
+  const activity = useActivity(days, visits);
   // Asked again every minute while the tab is open (the owner's request, Oct 2026: to watch it during a promotion).
   useEffect(() => {
     let live = true;
@@ -90,6 +95,8 @@ export function Visitors() {
         ))}
       </dl>
 
+      {activity.data ? <LiveNow data={activity.data} /> : activity.error && <Notice>{activity.error}</Notice>}
+
       {data.visitors === 0 && <Notice tone="info">No visits counted in this period yet. Counting starts once this version is live; check back after a few days of visitors.</Notice>}
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -112,6 +119,8 @@ export function Visitors() {
           <p className="text-xs text-slate-500">A big drop between two steps is where shoppers give up: for example many add to the cart but few reach the checkout.</p>
         </section>
       </div>
+
+      {activity.data && <Behaviour data={activity.data} />}
 
       <section className={card} aria-label="Products looked at most">
         <h2 className="font-semibold">Products looked at most</h2>
@@ -177,6 +186,8 @@ export function Visitors() {
             </tbody></table></div>
           </section>
         </div>
+
+      {activity.data && <Journeys data={activity.data} onMore={() => setVisits(Math.min(200, visits + 30))} />}
     </div>
   );
 }

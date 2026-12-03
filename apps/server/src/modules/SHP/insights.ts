@@ -37,7 +37,7 @@ export function cityOf(header: unknown): string | null {
 }
 
 /** The kind of device, from the browser's own description: nothing more of it is kept. */
-const deviceOf = (ua: string) => (/ipad|tablet/i.test(ua) ? 'tablet' : /mobi|android|iphone/i.test(ua) ? 'phone' : 'computer');
+export const deviceOf = (ua: string) => (/ipad|tablet/i.test(ua) ? 'tablet' : /mobi|android|iphone/i.test(ua) ? 'phone' : 'computer');
 
 export function shpInsightRoutes(app: FastifyInstance, deps: AppDeps): void {
   const { db, clock } = deps;
@@ -62,7 +62,7 @@ export function shpInsightRoutes(app: FastifyInstance, deps: AppDeps): void {
 }
 
 /** A calendar day n days from another (both YYYY-MM-DD; the day itself is a Manila date, no clock involved). */
-const plusDays = (date: string, n: number) => { const d = new Date(Date.parse(`${date}T00:00:00Z`) + n * 86_400_000); return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`; };
+export const plusDays = (date: string, n: number) => { const d = new Date(Date.parse(`${date}T00:00:00Z`) + n * 86_400_000); return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`; };
 
 /** The summary for the last `days` days up to `to` (inclusive). */
 export function insights(db: Db, to: string, days: number) {
