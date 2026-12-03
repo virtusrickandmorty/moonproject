@@ -1,5 +1,5 @@
 /** The repayment and write-off screens' rules, where they are registered, and the web client against the real server. */
-import { addUp, statementText } from './Owed.tsx';
+import { addUp, everyAdvance, statementText } from './Owed.tsx';
 import { describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { PASSWORD, cashPlaceId, createTestEnv, createUser } from '../../../../server/test/helpers.ts';
@@ -72,5 +72,8 @@ describe('web client for repayments and write-offs', () => {
     expect(st.map(statementText)).toEqual(['Cash advance given · ₱1,000.00 to be deducted each payroll', 'Paid back', 'Written off (will not be collected) · Left the shop; cannot be collected']);
     expect(addUp(st)).toMatchObject({ given: { cents: 200_000, count: 1 }, repaid: { cents: 50_000, count: 1 }, writtenOff: { cents: 150_000, count: 1 }, owes: 0 });
     expect(await api.caOwing()).toEqual([]);
+    // Paid off, the name and history stay (Dec 2026): on the paid-off list, and every advance marked paid off.
+    expect(await api.caPaidOff()).toEqual([{ employeeId: ana, name: 'Ana Tahi', owedCents: 0, givenCents: 200_000, paidCents: 200_000, lastDate: '2026-09-30' }]);
+    expect(everyAdvance(await api.caStatus(ana)).map((a) => [a.number, a.givenCents, a.openCents])).toEqual([['CA-000001', 200_000, 0]]);
   });
 });

@@ -8,7 +8,7 @@ import { cashPlaceId, idem } from '../../../../test/helpers.ts';
 import { runInvariants } from '../../../engine/ledger/invariants.ts';
 import { trialBalance } from '../../../engine/ledger/queries.ts';
 import { tx } from '../../../platform/db/driver.ts';
-import { advanceSchedule, caStatement, owing } from '../../CA/public.ts';
+import { advanceSchedule, caStatement, owing, paidOff } from '../../CA/public.ts';
 import { advanceDoc } from '../../CA/doctypes/advance.ts';
 import { repaymentDoc } from '../../CA/doctypes/repayment.ts';
 import { seedCustomers } from '../../JO/tests/cus-fixture.ts';
@@ -370,6 +370,13 @@ describe('PAY-1: a run is dated the last day of its period once that has passed,
     // The last line is what is owed, and the list of who owes adds it up the same way.
     expect(advanceSchedule(w.db, ana).outstandingCents).toBe(55_000);
     expect(owing(w.db)).toEqual([{ employeeId: ana, name: 'Ana Tahi', owedCents: 55_000, givenCents: 150_000, paidCents: 95_000, lastDate: '2026-09-16' }]);
+    expect(paidOff(w.db)).toEqual([]);
+    // Paid off, Ana leaves the list of who owes but stays on the paid-off list with her whole statement.
+    w.at('2026-09-18');
+    w.record(repaymentDoc, { employeeId: ana, cashPlaceId: cashPlaceId(w.db, '1101'), amountCents: 55_000 });
+    expect(owing(w.db)).toEqual([]);
+    expect(paidOff(w.db)).toEqual([{ employeeId: ana, name: 'Ana Tahi', owedCents: 0, givenCents: 150_000, paidCents: 150_000, lastDate: '2026-09-18' }]);
+    expect(caStatement(w.db, ana).map((l) => l.balanceAfterCents)).toEqual([100_000, 150_000, 65_000, 55_000, 0]);
   });
 });
 

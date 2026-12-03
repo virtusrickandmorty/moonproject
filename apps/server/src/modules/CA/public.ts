@@ -41,13 +41,25 @@ function lowestFrom(db: Db, accountId: number, lines: string, key: string, asOf:
  * the day of the last change (the owner's request, Dec 2026: "break down the cash advance owed").
  */
 export function owing(db: Db): { employeeId: string; name: string; owedCents: number; givenCents: number; paidCents: number; lastDate: string | null }[] {
+  return caLedgers(db, 'owedCents > 0');
+}
+
+/**
+ * Employees who had cash advances and owe nothing now (the owner's request, Dec 2026: "a history even after repaid";
+ * they left the list once paid off), the last change first: the day it was paid off.
+ */
+export function paidOff(db: Db): { employeeId: string; name: string; owedCents: number; givenCents: number; paidCents: number; lastDate: string | null }[] {
+  return caLedgers(db, 'owedCents <= 0 AND givenCents > 0').sort((a, b) => (b.lastDate ?? '').localeCompare(a.lastDate ?? '') || a.name.localeCompare(b.name));
+}
+
+function caLedgers(db: Db, having: string): { employeeId: string; name: string; owedCents: number; givenCents: number; paidCents: number; lastDate: string | null }[] {
   const rows = db
     .prepare(
       `SELECT l.party_id AS employeeId, SUM(l.debit_cents - l.credit_cents) AS owedCents,
          SUM(CASE WHEN d.status = 'cancelled' THEN 0 ELSE l.debit_cents END) AS givenCents, SUM(CASE WHEN d.status = 'cancelled' THEN 0 ELSE l.credit_cents END) AS paidCents,
          MAX(CASE WHEN d.status = 'cancelled' THEN NULL ELSE j.business_date END) AS lastDate
        FROM journal_lines l JOIN journals j ON j.id = l.journal_id LEFT JOIN documents d ON d.id = j.source_id AND j.source_type = 'document'
-       WHERE l.account_id = ? AND j.sealed = 1 AND l.party_type = 'employee' GROUP BY l.party_id HAVING owedCents > 0`,
+       WHERE l.account_id = ? AND j.sealed = 1 AND l.party_type = 'employee' GROUP BY l.party_id HAVING ${having}`,
     )
     .all(resolveAccount(db, { role: 'EMP_ADVANCES' }).id) as { employeeId: string; owedCents: number; givenCents: number; paidCents: number; lastDate: string | null }[];
   return rows.map((r) => ({ ...r, name: employee(db, r.employeeId)?.name ?? '?' })).sort((a, b) => a.name.localeCompare(b.name) || a.employeeId.localeCompare(b.employeeId));

@@ -1571,6 +1571,8 @@ export function createApi(fetchImpl: Fetch = (url, init) => fetch(url, init)) {
     caStatus: (employeeId: string) => call<CaStatus>('GET', `/api/ca/employees/${encodeURIComponent(employeeId)}`),
     /** Who owes on cash advances today, separated employees included. */
     caOwing: () => call<CaOwing[]>('GET', '/api/ca/employees'),
+    /** Who had cash advances and has paid them all off, latest first (their history stays). */
+    caPaidOff: () => call<CaOwing[]>('GET', '/api/ca/paid-off'),
     /** The operating expense accounts a write-off may be charged to (ca.writeoff). */
     caWriteoffAccounts: () => call<{ id: number; code: string; name: string }[]>('GET', '/api/ca/writeoff-accounts'),
     statMonths: () => call<{ month: string; check: SchemeCheck[] }[]>('GET', '/api/stat/months'),

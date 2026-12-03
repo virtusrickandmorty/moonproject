@@ -33,6 +33,10 @@ export function statementText(l: CaStatementLine): string {
   }
 }
 
+/** Every advance given, newest first, with what is still open of it (0: paid off). */
+export const everyAdvance = (s: Pick<CaStatus, 'statement' | 'open'>) => s.statement.filter((l) => l.kind === 'advance').reverse()
+  .map((l) => ({ ...l, openCents: s.open.find((o) => o.documentId === l.documentId)?.openCents ?? 0 }));
+
 /** Given − payroll − paid back − written off = owes now, with how many of each. */
 export function addUp(lines: CaStatementLine[]) {
   const sum = (kinds: CaStatementLine['kind'][], f: (l: CaStatementLine) => number) => {
@@ -50,8 +54,9 @@ export function addUp(lines: CaStatementLine[]) {
 export function CaOwed() {
   const [rows, setRows] = useState<CaOwing[] | null>(null);
   const [error, setError] = useState('');
-  useEffect(() => void api.caOwing().then(setRows, (e: Error) => setError(e.message)), []);
-  useLiveReload(() => api.caOwing().then(setRows));
+  const [paid, setPaid] = useState<CaOwing[] | null>(null);
+  useEffect(() => { void api.caOwing().then(setRows, (e: Error) => setError(e.message)); void api.caPaidOff().then(setPaid, () => setPaid([])); }, []);
+  useLiveReload(() => Promise.all([api.caOwing().then(setRows), api.caPaidOff().then(setPaid)]));
   if (error) return <Notice>{error}</Notice>;
   if (!rows) return <Loading />;
   return (
@@ -77,6 +82,24 @@ export function CaOwed() {
             <td className="text-right tabular-nums">{peso(rows.reduce((s, r) => s + r.owedCents, 0))}</td><td /></tr></tfoot>
         </table></div>)}</Paged>
       </>)}
+      {/* Paid off: their history stays (the owner's request, Dec 2026: the names left the list once paid). */}
+      <h2 className="pt-2 text-lg font-semibold">Paid off</h2>
+      {!paid ? <Loading /> : paid.length === 0 ? <p className="text-sm text-slate-500">Nobody has paid off all their cash advances yet.</p> : (<>
+        <p className="text-sm text-slate-600">They owe nothing now. Open a name to see their advances and how each was paid.</p>
+        <Paged rows={paid}>{(page) => (<div className="overflow-x-auto"><table className="w-full text-sm">
+          <thead className="text-left text-slate-500"><tr><th>Employee</th><th className="text-right">Given</th><th className="text-right">Came back</th><th className="pl-3">Paid off on</th></tr></thead>
+          <tbody>
+            {page.map((r) => (
+              <tr key={r.employeeId} className="border-t border-slate-100">
+                <td className="py-1"><Link to={`/ca/employees/${r.employeeId}`} className="underline">{r.name}</Link></td>
+                <td className="text-right tabular-nums">{peso(r.givenCents)}</td>
+                <td className="text-right tabular-nums">{peso(r.paidCents)}</td>
+                <td className="whitespace-nowrap pl-3 text-slate-600">{r.lastDate ? shortDate(r.lastDate) : ''}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table></div>)}</Paged>
+      </>)}
     </div>
   );
 }
@@ -91,6 +114,7 @@ export function CaEmployeePage({ me, docTypes, params }: { me: Me; docTypes: Doc
   if (!s) return <Loading />;
   const may = (key: string) => docTypes.some((d) => d.key === key && d.canPost);
   const sum = addUp(s.statement);
+  const advances = everyAdvance(s);
   const parts: [string, string, number, boolean][] = ([
     [`Cash advances given`, `${sum.given.count} ${sum.given.count === 1 ? 'advance' : 'advances'}`, sum.given.cents, false],
     ...(sum.opening.count ? [['Owed before the system (opening balance)', '', sum.opening.cents, false] as [string, string, number, boolean]] : []),
@@ -123,22 +147,24 @@ export function CaEmployeePage({ me, docTypes, params }: { me: Me; docTypes: Doc
         </table>
         <p className="mt-2 text-xs text-slate-500">Each line is listed with its date in the statement below. Cancelled records are left out: a cancelled one is undone and counts for nothing.</p>
       </Panel>
-      <Panel title="Advances still open">
-        {s.open.length === 0 ? <p className="text-sm text-slate-500">None.</p> : (<>
+      {/* Every advance, the paid-off ones too (the owner's request, Dec 2026: a history even after repaid), newest first. */}
+      <Panel title="Every advance">
+        {advances.length === 0 ? <p className="text-sm text-slate-500">None.</p> : (<>
           <div className="overflow-x-auto"><table className="w-full text-sm">
             <thead className="text-left text-slate-500"><tr><th>Advance</th><th>Given on</th><th className="text-right">Amount</th><th className="text-right">Paid so far</th><th className="text-right">Still open</th><th className="text-right">Each payroll</th></tr></thead>
             <tbody>
-              {s.open.map((a) => (
-                <tr key={a.documentId} className="border-t border-slate-100">
-                  <td className="py-1"><Link to={docPath('ca.advance', `/${a.documentId}`)} className="underline">{a.number}</Link></td>
+              {advances.map((a) => (
+                <tr key={a.documentId ?? a.number} className="border-t border-slate-100">
+                  <td className="py-1">{a.documentId ? <Link to={docPath('ca.advance', `/${a.documentId}`)} className="underline">{a.number}</Link> : a.number}</td>
                   <td className="whitespace-nowrap">{shortDate(a.businessDate)}</td>
-                  <td className="text-right tabular-nums">{peso(a.amountCents)}</td><td className="text-right tabular-nums">{peso(a.amountCents - a.openCents)}</td>
-                  <td className="text-right font-semibold tabular-nums">{peso(a.openCents)}</td><td className="text-right tabular-nums">{peso(a.installmentCents)}</td>
+                  <td className="text-right tabular-nums">{peso(a.givenCents)}</td><td className="text-right tabular-nums">{peso(a.givenCents - a.openCents)}</td>
+                  <td className="text-right tabular-nums">{a.openCents > 0 ? <b>{peso(a.openCents)}</b> : <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800 ring-1 ring-emerald-200">Paid off</span>}</td>
+                  <td className="text-right tabular-nums">{a.installmentCents !== undefined ? peso(a.installmentCents) : ''}</td>
                 </tr>
               ))}
             </tbody>
           </table></div>
-          <p className="mt-2 text-xs text-slate-500">Each payroll deducts the "each payroll" amounts of the open advances added up ({peso(s.installmentCents)}), never more than what is owed. The oldest advance is paid first; an advance paid in full is no longer listed here.</p>
+          <p className="mt-2 text-xs text-slate-500">Each payroll deducts the "each payroll" amounts of the advances still open added up{s.installmentCents ? ` (${peso(s.installmentCents)})` : ''}, never more than what is owed. The oldest advance is paid first.</p>
         </>)}
       </Panel>
       <Panel title="Statement: every change, oldest first">
