@@ -3,7 +3,7 @@ import { notFound } from '@moonproject/shared';
 import type { AppDeps } from '../../app.ts';
 import { employee } from '../EMP/public.ts';
 import { writeoffAccounts } from './doctypes/writeoff.ts';
-import { advanceSchedule, owing } from './public.ts';
+import { advanceSchedule, caStatement, owing } from './public.ts';
 
 export function caRoutes(app: FastifyInstance, deps: AppDeps): void {
   const { db } = deps;
@@ -13,12 +13,12 @@ export function caRoutes(app: FastifyInstance, deps: AppDeps): void {
 
   /**
    * What an employee owes on cash advances (GL 1210), the open advances, the deduction per payroll, and the repayments
-   * and write-offs with the balance after each.
+   * and write-offs with the balance after each, and the whole statement: every change from the first advance (Dec 2026).
    */
   app.get<{ Params: { id: string } }>('/api/ca/employees/:id', { config: { permission: 'ca.view' } }, async (req) => {
     const e = employee(db, req.params.id);
     if (!e) throw notFound('The employee');
-    return { employeeId: e.id, name: e.name, active: e.active, ...advanceSchedule(db, e.id) };
+    return { employeeId: e.id, name: e.name, active: e.active, ...advanceSchedule(db, e.id), statement: caStatement(db, e.id) };
   });
 
   /** The operating expense accounts a write-off may be charged to. */

@@ -700,11 +700,20 @@ export interface ReleaseRow {
   payoutMethod: 'cash' | 'bank' | 'gcash'; payoutAccount: string | null; payoutQrVersion: number | null;
 }
 export interface CaStatus {
-  employeeId: string; name: string; active: boolean; outstandingCents: number; installmentCents: number; open: { documentId: string; number: string; amountCents: number; installmentCents: number; openCents: number }[];
+  employeeId: string; name: string; active: boolean; outstandingCents: number; installmentCents: number;
+  open: { documentId: string; number: string; amountCents: number; installmentCents: number; openCents: number; /** the day it was given */ businessDate: string }[];
+  /** Every change to what is owed, oldest first, with what was owed after each (the owner's request, Dec 2026). */
+  statement: CaStatementLine[];
   /** Repayments (CAR-) and write-offs (CAW-) still recorded, oldest first, with what was owed right after each. */
   settlements: { documentId: string; number: string; kind: 'repayment' | 'writeoff' | 'payroll'; businessDate: string; amountCents: number; balanceAfterCents: number; /** the advance a repayment was applied to; a payroll's, all it paid */ advanceNumber?: string }[];
 }
-export interface CaOwing { employeeId: string; name: string; owedCents: number }
+/** One passbook line of an employee's cash advances: given (+) or taken back (−), and what was owed after. */
+export interface CaStatementLine {
+  documentId: string | null; number: string; businessDate: string; kind: 'advance' | 'opening' | 'payroll' | 'repayment' | 'writeoff' | 'other';
+  givenCents: number; paidCents: number; balanceAfterCents: number; installmentCents?: number; periodStart?: string; periodEnd?: string; advances?: string; note?: string;
+}
+/** `givenCents`: all advances and opening balances; `paidCents`: all that came back (payroll, paid back, written off). */
+export interface CaOwing { employeeId: string; name: string; owedCents: number; givenCents: number; paidCents: number; lastDate: string | null }
 export interface ActiveEmployee { id: string; code: string; name: string; costCentre: string }
 /** Statutory (STAT): the month's lists, the 1601-C worksheet and the remittance check, worked out by the server. */
 export type Scheme = 'SSS' | 'PHIC' | 'HDMF' | 'WTAX';

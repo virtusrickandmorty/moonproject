@@ -1,11 +1,14 @@
 /**
  * Cash advances owed (PLAN E11: the CA ledger per employee is GL 1210): who owes, and one employee's cash advance view
- * with the open advances, the deduction per payroll, the repayments and write-offs with what was owed after each, and
- * "Pay back" and "Write off".
+ * with the open advances, the deduction per payroll, and "Pay back" and "Write off".
+ * Broken down (the owner's request, Dec 2026: "we cannot understand what is in there and how it happened"): the list
+ * shows what each was given and what came back; the employee's view adds it up (given − payroll − paid back − written
+ * off = owes now), dates each open advance, and lists every change as a passbook, payroll deductions before December
+ * included, with what was owed after each.
  */
 import { useEffect, useState } from 'react';
-import { api, type CaOwing, type CaStatus, type DocTypeInfo, type Me } from '../../api.ts';
-import { Loading, Notice, Panel, peso, showDate } from '../../components/ui.tsx';
+import { api, type CaOwing, type CaStatementLine, type CaStatus, type DocTypeInfo, type Me } from '../../api.ts';
+import { Loading, Notice, Panel, peso } from '../../components/ui.tsx';
 import { Link } from '../../router.tsx';
 import { docPath } from '../../shell/menu.ts';
 import { Crumb } from '../../shell/crumbs.tsx';
@@ -13,7 +16,36 @@ import { useLiveReload } from '../../live.ts';
 import { Paged } from '../../components/RowPages.tsx';
 
 const link = 'rounded-md bg-white px-3 py-2 text-sm font-medium ring-1 ring-slate-300 hover:bg-slate-100';
-const KIND = { repayment: 'Paid back', writeoff: 'Written off', payroll: 'Payroll deduction' } as const;
+/** Where each kind of record opens. */
+const DOC = { advance: 'ca.advance', opening: 'ca.opening', payroll: 'pay.run', repayment: 'ca.repayment', writeoff: 'ca.writeoff', other: '' } as const;
+const shortDate = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+
+/** What a statement line was, in words. */
+export function statementText(l: CaStatementLine): string {
+  const more = (...v: (string | undefined | false)[]) => v.filter(Boolean).join(' · ');
+  switch (l.kind) {
+    case 'advance': return more('Cash advance given', l.installmentCents ? `${peso(l.installmentCents)} to be deducted each payroll` : 'no payroll deduction set', l.note);
+    case 'opening': return more('Owed before the system was used (opening balance)', l.note);
+    case 'payroll': return more(`Deducted from the payroll${l.periodStart && l.periodEnd ? ` for ${shortDate(l.periodStart)} to ${shortDate(l.periodEnd)}` : ''}`, l.advances && `paid ${l.advances}`);
+    case 'repayment': return more('Paid back', l.advances && `for ${l.advances}`, l.note);
+    case 'writeoff': return more('Written off (will not be collected)', l.note);
+    case 'other': return l.note ?? 'Other change';
+  }
+}
+
+/** Given − payroll − paid back − written off = owes now, with how many of each. */
+export function addUp(lines: CaStatementLine[]) {
+  const sum = (kinds: CaStatementLine['kind'][], f: (l: CaStatementLine) => number) => {
+    const of = lines.filter((l) => kinds.includes(l.kind));
+    return { cents: of.reduce((s, l) => s + f(l), 0), count: of.length };
+  };
+  return {
+    given: sum(['advance'], (l) => l.givenCents - l.paidCents), opening: sum(['opening'], (l) => l.givenCents - l.paidCents),
+    payroll: sum(['payroll'], (l) => l.paidCents - l.givenCents), repaid: sum(['repayment'], (l) => l.paidCents - l.givenCents),
+    writtenOff: sum(['writeoff'], (l) => l.paidCents - l.givenCents), other: sum(['other'], (l) => l.givenCents - l.paidCents),
+    owes: lines.at(-1)?.balanceAfterCents ?? 0,
+  };
+}
 
 export function CaOwed() {
   const [rows, setRows] = useState<CaOwing[] | null>(null);
@@ -23,21 +55,28 @@ export function CaOwed() {
   if (error) return <Notice>{error}</Notice>;
   if (!rows) return <Loading />;
   return (
-    <div className="max-w-2xl space-y-4">
+    <div className="max-w-3xl space-y-4">
       <h1 className="text-2xl font-semibold">Cash advances owed</h1>
-      {rows.length === 0 ? <p className="text-slate-500">Nobody owes on cash advances.</p> : (
-        <Paged rows={rows}>{(page) => (<table className="w-full text-sm">
-          <thead className="text-left text-slate-500"><tr><th>Employee</th><th className="text-right">Owes</th></tr></thead>
+      {rows.length === 0 ? <p className="text-slate-500">Nobody owes on cash advances.</p> : (<>
+        <p className="text-sm text-slate-600">What each one was given, what came back (taken from the payroll, paid back or written off), and what is left. Open a name to see every advance and deduction with its date.</p>
+        <Paged rows={rows}>{(page) => (<div className="overflow-x-auto"><table className="w-full text-sm">
+          <thead className="text-left text-slate-500"><tr><th>Employee</th><th className="text-right">Given</th><th className="text-right">Came back</th><th className="text-right">Owes now</th><th className="pl-3">Last change</th></tr></thead>
           <tbody>
             {page.map((r) => (
               <tr key={r.employeeId} className="border-t border-slate-100">
                 <td className="py-1"><Link to={`/ca/employees/${r.employeeId}`} className="underline">{r.name}</Link></td>
-                <td className="text-right tabular-nums">{peso(r.owedCents)}</td>
+                <td className="text-right tabular-nums">{peso(r.givenCents)}</td>
+                <td className="text-right tabular-nums">{peso(r.paidCents)}</td>
+                <td className="text-right font-semibold tabular-nums">{peso(r.owedCents)}</td>
+                <td className="whitespace-nowrap pl-3 text-slate-600">{r.lastDate ? shortDate(r.lastDate) : ''}</td>
               </tr>
             ))}
           </tbody>
-        </table>)}</Paged>
-      )}
+          <tfoot><tr className="border-t-2 border-slate-200 font-semibold"><td className="py-1">All</td>
+            <td className="text-right tabular-nums">{peso(rows.reduce((s, r) => s + r.givenCents, 0))}</td><td className="text-right tabular-nums">{peso(rows.reduce((s, r) => s + r.paidCents, 0))}</td>
+            <td className="text-right tabular-nums">{peso(rows.reduce((s, r) => s + r.owedCents, 0))}</td><td /></tr></tfoot>
+        </table></div>)}</Paged>
+      </>)}
     </div>
   );
 }
@@ -51,6 +90,15 @@ export function CaEmployeePage({ me, docTypes, params }: { me: Me; docTypes: Doc
   if (error) return <Notice>{error}</Notice>;
   if (!s) return <Loading />;
   const may = (key: string) => docTypes.some((d) => d.key === key && d.canPost);
+  const sum = addUp(s.statement);
+  const parts: [string, string, number, boolean][] = ([
+    [`Cash advances given`, `${sum.given.count} ${sum.given.count === 1 ? 'advance' : 'advances'}`, sum.given.cents, false],
+    ...(sum.opening.count ? [['Owed before the system (opening balance)', '', sum.opening.cents, false] as [string, string, number, boolean]] : []),
+    [`Deducted from the payroll`, `${sum.payroll.count} ${sum.payroll.count === 1 ? 'payroll' : 'payrolls'}`, -sum.payroll.cents, true],
+    [`Paid back`, `${sum.repaid.count} ${sum.repaid.count === 1 ? 'time' : 'times'}`, -sum.repaid.cents, true],
+    ...(sum.writtenOff.count ? [['Written off', `${sum.writtenOff.count}`, -sum.writtenOff.cents, true] as [string, string, number, boolean]] : []),
+    ...(sum.other.count ? [['Other changes', `${sum.other.count}`, sum.other.cents, false] as [string, string, number, boolean]] : []),
+  ]);
   return (
     <div className="max-w-3xl space-y-4">
       <Crumb label={s.name} /><h1 className="text-2xl font-semibold">Cash advances of {s.name}{s.active ? '' : ' (separated)'}</h1>
@@ -61,36 +109,55 @@ export function CaEmployeePage({ me, docTypes, params }: { me: Me; docTypes: Doc
         {s.active && may('ca.advance') && <Link to={docPath('ca.advance', '/new')} className={link}>Give an advance</Link>}
         {me.permissions.includes('emp.view') && <Link to={`/emp/employees/${id}`} className="self-center underline">Employee record</Link>}
       </div>
+      <Panel title="How it adds up">
+        <table className="w-full max-w-lg text-sm">
+          <tbody>
+            {parts.map(([label, count, cents, minus]) => (
+              <tr key={label} className="border-t border-slate-100 first:border-0">
+                <td className="py-1">{label}{count && <span className="text-slate-500"> ({count})</span>}</td>
+                <td className="text-right tabular-nums">{minus ? `− ${peso(-cents)}` : peso(cents)}</td>
+              </tr>
+            ))}
+            <tr className="border-t-2 border-slate-300 font-semibold"><td className="py-1">Owes now</td><td className="text-right tabular-nums">{peso(sum.owes)}</td></tr>
+          </tbody>
+        </table>
+        <p className="mt-2 text-xs text-slate-500">Each line is listed with its date in the statement below. Cancelled records are left out: a cancelled one is undone and counts for nothing.</p>
+      </Panel>
       <Panel title="Advances still open">
-        {s.open.length === 0 ? <p className="text-sm text-slate-500">None.</p> : (
-          <table className="w-full text-sm">
-            <thead className="text-left text-slate-500"><tr><th>Advance</th><th className="text-right">Given</th><th className="text-right">Each payroll</th><th className="text-right">Still open</th></tr></thead>
+        {s.open.length === 0 ? <p className="text-sm text-slate-500">None.</p> : (<>
+          <div className="overflow-x-auto"><table className="w-full text-sm">
+            <thead className="text-left text-slate-500"><tr><th>Advance</th><th>Given on</th><th className="text-right">Amount</th><th className="text-right">Paid so far</th><th className="text-right">Still open</th><th className="text-right">Each payroll</th></tr></thead>
             <tbody>
               {s.open.map((a) => (
                 <tr key={a.documentId} className="border-t border-slate-100">
                   <td className="py-1"><Link to={docPath('ca.advance', `/${a.documentId}`)} className="underline">{a.number}</Link></td>
-                  <td className="text-right tabular-nums">{peso(a.amountCents)}</td><td className="text-right tabular-nums">{peso(a.installmentCents)}</td><td className="text-right tabular-nums">{peso(a.openCents)}</td>
+                  <td className="whitespace-nowrap">{shortDate(a.businessDate)}</td>
+                  <td className="text-right tabular-nums">{peso(a.amountCents)}</td><td className="text-right tabular-nums">{peso(a.amountCents - a.openCents)}</td>
+                  <td className="text-right font-semibold tabular-nums">{peso(a.openCents)}</td><td className="text-right tabular-nums">{peso(a.installmentCents)}</td>
                 </tr>
               ))}
             </tbody>
-          </table>
-        )}
+          </table></div>
+          <p className="mt-2 text-xs text-slate-500">Each payroll deducts the "each payroll" amounts of the open advances added up ({peso(s.installmentCents)}), never more than what is owed. The oldest advance is paid first; an advance paid in full is no longer listed here.</p>
+        </>)}
       </Panel>
-      <Panel title="Paid back and written off">
-        {s.settlements.length === 0 ? <p className="text-sm text-slate-500">Nothing yet. Payroll deductions recorded before December 2026 show on the payslips only.</p> : (
-          <table className="w-full text-sm">
-            <thead className="text-left text-slate-500"><tr><th>Date</th><th>Document</th><th /><th className="text-right">Amount</th><th className="text-right">Owed after</th></tr></thead>
+      <Panel title="Statement: every change, oldest first">
+        {s.statement.length === 0 ? <p className="text-sm text-slate-500">Nothing recorded yet.</p> : (
+          <div className="overflow-x-auto"><table className="w-full text-sm">
+            <thead className="text-left text-slate-500"><tr><th>Date</th><th>Record</th><th>What happened</th><th className="text-right">Given</th><th className="text-right">Taken back</th><th className="text-right">Owes after</th></tr></thead>
             <tbody>
-              {s.settlements.map((x) => (
-                <tr key={x.documentId} className="border-t border-slate-100">
-                  <td className="py-1">{showDate(x.businessDate)}</td>
-                  <td><Link to={docPath(x.kind === 'payroll' ? 'pay.run' : `ca.${x.kind}`, `/${x.documentId}`)} className="underline">{x.number}</Link></td>
-                  <td>{KIND[x.kind]}{x.advanceNumber && <span className="text-slate-500"> · for {x.advanceNumber}</span>}</td>
-                  <td className="text-right tabular-nums">{peso(x.amountCents)}</td><td className="text-right tabular-nums">{peso(x.balanceAfterCents)}</td>
+              {s.statement.map((x, i) => (
+                <tr key={`${x.number}${i}`} className="border-t border-slate-100 align-top">
+                  <td className="whitespace-nowrap py-1 pr-2">{shortDate(x.businessDate)}</td>
+                  <td className="whitespace-nowrap pr-2">{x.documentId && DOC[x.kind] ? <Link to={docPath(DOC[x.kind], `/${x.documentId}`)} className="underline">{x.number}</Link> : x.number}</td>
+                  <td className="pr-2">{statementText(x)}</td>
+                  <td className="text-right tabular-nums">{x.givenCents ? peso(x.givenCents) : ''}</td>
+                  <td className="text-right tabular-nums">{x.paidCents ? `− ${peso(x.paidCents)}` : ''}</td>
+                  <td className="text-right font-medium tabular-nums">{peso(x.balanceAfterCents)}</td>
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </Panel>
     </div>

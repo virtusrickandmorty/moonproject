@@ -8,8 +8,9 @@ import { cashPlaceId, idem } from '../../../../test/helpers.ts';
 import { runInvariants } from '../../../engine/ledger/invariants.ts';
 import { trialBalance } from '../../../engine/ledger/queries.ts';
 import { tx } from '../../../platform/db/driver.ts';
-import { advanceSchedule } from '../../CA/public.ts';
+import { advanceSchedule, caStatement, owing } from '../../CA/public.ts';
 import { advanceDoc } from '../../CA/doctypes/advance.ts';
+import { repaymentDoc } from '../../CA/doctypes/repayment.ts';
 import { seedCustomers } from '../../JO/tests/cus-fixture.ts';
 import { jobOrderDoc } from '../../JO/doctypes/job-order.ts';
 import { entryDoc } from '../../PRD/doctypes/entry.ts';
@@ -342,6 +343,33 @@ describe('PAY-1: a run is dated the last day of its period once that has passed,
     w.cancel(runDoc, run.id);
     expect(advanceSchedule(w.db, ana).open.map((a) => [a.number, a.openCents])).toEqual([[later.number, 50_000], [old.number, 100_000]]);
     expect(runInvariants(w.db).filter((r) => !r.ok)).toEqual([]);
+  });
+
+  it('the cash advance statement lists every advance, payroll deduction and payback with what was owed after, cancelled ones left out', async () => {
+    // The owner's request, Dec 2026: "break down the cash advance owed, we cannot understand what is in there and how it happened".
+    const w = await world('2026-09-03');
+    const ana = w.person('Ana Tahi', { payType: 'daily', payGroup: 'SEMI_DAILY', dailyRateCents: 55_000, isMwe: true });
+    const old = w.record(advanceDoc, { employeeId: ana, cashPlaceId: cashPlaceId(w.db, '1101'), amountCents: 100_000, installmentCents: 60_000, note: 'For the rent' });
+    w.at('2026-09-10');
+    const later = w.record(advanceDoc, { employeeId: ana, cashPlaceId: cashPlaceId(w.db, '1101'), amountCents: 50_000, installmentCents: 25_000 });
+    w.at('2026-09-16');
+    w.attend(['01', '02', '03', '04', '05', '07', '08', '09', '10', '11', '12', '14', '15'].map((d) => ({ employeeId: ana, date: `2026-09-${d}`, status: 'present' })));
+    const run = w.record(runDoc, { payGroup: 'SEMI_DAILY' as const, periodStart: '2026-09-01' });
+    const paid = w.record(repaymentDoc, { employeeId: ana, cashPlaceId: cashPlaceId(w.db, '1101'), amountCents: 10_000, reference: 'Cash at the counter (made up)' });
+    const undone = w.record(repaymentDoc, { employeeId: ana, cashPlaceId: cashPlaceId(w.db, '1101'), amountCents: 5_000 });
+    w.cancel(repaymentDoc, undone.id);
+
+    const lines = caStatement(w.db, ana);
+    expect(lines).toEqual([
+      { documentId: old.id, number: old.number, businessDate: '2026-09-03', kind: 'advance', givenCents: 100_000, paidCents: 0, balanceAfterCents: 100_000, installmentCents: 60_000, note: 'For the rent' },
+      { documentId: later.id, number: later.number, businessDate: '2026-09-10', kind: 'advance', givenCents: 50_000, paidCents: 0, balanceAfterCents: 150_000, installmentCents: 25_000 },
+      { documentId: run.id, number: run.number, businessDate: '2026-09-16', kind: 'payroll', givenCents: 0, paidCents: 85_000, balanceAfterCents: 65_000,
+        periodStart: '2026-09-01', periodEnd: '2026-09-15', advances: expect.stringContaining(old.number) },
+      { documentId: paid.id, number: paid.number, businessDate: '2026-09-16', kind: 'repayment', givenCents: 0, paidCents: 10_000, balanceAfterCents: 55_000, note: 'Cash at the counter (made up)' },
+    ]);
+    // The last line is what is owed, and the list of who owes adds it up the same way.
+    expect(advanceSchedule(w.db, ana).outstandingCents).toBe(55_000);
+    expect(owing(w.db)).toEqual([{ employeeId: ana, name: 'Ana Tahi', owedCents: 55_000, givenCents: 150_000, paidCents: 95_000, lastDate: '2026-09-16' }]);
   });
 });
 
