@@ -8,6 +8,7 @@ import { DEPOSIT_MATURES_DAYS, addDays, customersWithUnappliedDeposits, deposits
 import { today } from '../../platform/clock.ts';
 import { invoicesOf, memosOn, owedCents, writeOffsOn } from './credits.ts';
 import { checkRoutes } from './check-routes.ts';
+import { withheldOn } from './withheld.ts';
 
 export function colRoutes(app: FastifyInstance, deps: AppDeps): void {
   const { db } = deps;
@@ -20,14 +21,17 @@ export function colRoutes(app: FastifyInstance, deps: AppDeps): void {
 
   /**
    * What a customer can pay on, for the collection form: JOs with a balance due, oldest due first; quick sales with
-   * money still owed, oldest first; and unapplied money held.
+   * money still owed, oldest first; and unapplied money held. Each JO says the tax already withheld on it, for tax on the
+   * whole job order (withheld.ts); `except` leaves out the collection being edited.
    */
-  app.get<{ Params: { id: string } }>('/api/col/customers/:id/open-items', { config: { permission: 'col.create' } }, async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { except?: string } }>('/api/col/customers/:id/open-items', { config: { permission: 'col.create' } }, async (req) => {
     const c = customer(req.params.id);
     const jobOrders = jobOrdersOf(db, c.id)
       .map((jo) => {
         const m = joMoney(db, jo.id);
-        return { id: jo.id, number: jo.number, dueDate: jo.dueDate, totalCents: jo.totalCents, balanceDueCents: m.balanceDueCents, depositsHeldCents: m.depositsHeldCents };
+        const w = withheldOn(db, jo.id, req.query.except);
+        return { id: jo.id, number: jo.number, dueDate: jo.dueDate, totalCents: jo.totalCents, balanceDueCents: m.balanceDueCents, depositsHeldCents: m.depositsHeldCents,
+          withheldCents: w.cwtCents, vatWithheldCents: w.vatWithheldCents };
       })
       .filter((jo) => jo.balanceDueCents > 0);
     const quickSales = openSalesOf(db, c.id).map((s) => ({ id: s.id, number: s.number, invoiceNumber: s.invoiceNumber, businessDate: s.businessDate, totalCents: s.totalCents, openCents: s.openCents }));

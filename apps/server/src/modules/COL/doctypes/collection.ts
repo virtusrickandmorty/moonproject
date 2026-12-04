@@ -32,6 +32,7 @@ import { depositModeOn, depositVatLines, depositVatRowsOf, modeKeptIssue, record
 import { MAX_CENTS, cashPlaceIssues, insertTenders, loadTenders, sumCents, takenOutBy, withNames } from '../ledger.ts';
 import { checkIssues, checkPlaceIds, collectionTenderInput, depositedChecksOf, insertReceivedAs, insertTenderChecks, moneyFormIssues, sampleMoneyForm, tenderWithCheckToInput, withChecks, type CollectionTender } from '../checks.ts';
 import { pdcUseIssues } from '../pdc.ts';
+import { wholeJobOrderTax, withheldOn, type Withheld } from '../withheld.ts';
 
 /** Largest difference that may go to cash short and over instead of a deposit or an unpaid balance (D4.9). */
 export const SHORT_OVER_LIMIT_CENTS = 100;
@@ -236,18 +237,28 @@ export const collectionDoc: DocTypeDef<CollectionInput, Collection> = {
       add('warning', 'applications', 'UNAPPLIED', `${formatPeso(doc.unappliedCents)} is not applied to a job order. It is kept as ${doc.customerName}'s deposit, to apply or refund later.`);
     }
     const w = doc.withholding;
-    const netCents = () => vatFromGross(doc.totalCents, settingAt(ctx.db, 'tax.vat_rate_bp', ctx.businessDate)).netCents;
+    const vatBp = settingAt(ctx.db, 'tax.vat_rate_bp', ctx.businessDate);
+    // On this payment, or on the whole of the job orders it pays (the owner's request, Dec 2026: a downpayment paid with no
+    // tax withheld, so the last payment withholds on the whole job order), less what was withheld on them before (withheld.ts).
+    const onPayment = (bp: number) => applyRate(vatFromGross(doc.totalCents, vatBp).netCents, bp);
+    const onWhole = (bp: number, part: keyof Withheld) => doc.applications.reduce((sum, a) => {
+      const jo = jobOrderRef(ctx.db, a.jobOrderId);
+      return sum + (jo ? wholeJobOrderTax(jo.totalCents, vatBp, bp, withheldOn(ctx.db, jo.id, ctx.replacesId)[part]) : 0);
+    }, onPayment(bp) - applyRate(vatFromGross(sumCents(doc.applications), vatBp).netCents, bp));
+    const expectedWords = (bp: number, part: keyof Withheld) => {
+      const payment = onPayment(bp);
+      const whole = doc.applications.length ? onWhole(bp, part) : payment;
+      const near = (cents: number) => Math.abs((part === 'cwtCents' ? doc.cwtCents : doc.vatWithheldCents) - cents) <= 100;
+      if (near(payment) || near(whole)) return null;
+      return Math.abs(whole - payment) > 100 ? `${formatPeso(payment)} on this payment, or ${formatPeso(whole)} on the whole job order less what was withheld on it before` : `${formatPeso(payment)} on this payment`;
+    };
     if (w && w.atc !== 'other') {
-      const expected = applyRate(netCents(), CWT_BP[w.atc]);
-      if (Math.abs(w.cwtCents - expected) > 100) {
-        add('warning', 'withholding.cwtCents', 'CWT_EXPECTED', `Tax withheld under ${w.atc} is usually ${formatPeso(expected)} on this payment. Please check the 2307.`);
-      }
+      const expected = expectedWords(CWT_BP[w.atc], 'cwtCents');
+      if (expected) add('warning', 'withholding.cwtCents', 'CWT_EXPECTED', `Tax withheld under ${w.atc} is usually ${expected}. Please check the 2307.`);
     }
     if (doc.vatWithheldCents > 0) {
-      const expected = applyRate(netCents(), VAT_WITHHELD_BP);
-      if (Math.abs(doc.vatWithheldCents - expected) > 100) {
-        add('warning', 'withholding.vatWithheldCents', 'VAT_WITHHELD_EXPECTED', `VAT withheld by a government buyer is usually 5% of the amount before VAT, ${formatPeso(expected)} on this payment. Please check the 2307.`);
-      }
+      const expected = expectedWords(VAT_WITHHELD_BP, 'vatWithheldCents');
+      if (expected) add('warning', 'withholding.vatWithheldCents', 'VAT_WITHHELD_EXPECTED', `VAT withheld by a government buyer is usually 5% of the amount before VAT, ${expected}. Please check the 2307.`);
     }
     return issues;
   },

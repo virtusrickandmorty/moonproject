@@ -359,13 +359,13 @@ describe('where staff will look for each open item (J4 step 3 results)', () => {
   it('the customer\'s balance: open items, statement of account and A/R aging show the opened receivables and deposits', async () => {
     const school = await get(encoder, `/api/col/customers/${c.school}/open-items`);
     expect(school.jobOrders).toEqual([
-      { id: opened.jo1!.id, number: 'OBJO-000001', dueDate: '2026-10-05', totalCents: 5_600_000, balanceDueCents: 2_800_000, depositsHeldCents: 2_800_000 },
-      { id: opened.jo3!.id, number: 'OBJO-000003', dueDate: '2026-10-05', totalCents: 1_500_000, balanceDueCents: 1_500_000, depositsHeldCents: 0 },
+      { id: opened.jo1!.id, number: 'OBJO-000001', dueDate: '2026-10-05', totalCents: 5_600_000, balanceDueCents: 2_800_000, depositsHeldCents: 2_800_000, withheldCents: 0, vatWithheldCents: 0 },
+      { id: opened.jo3!.id, number: 'OBJO-000003', dueDate: '2026-10-05', totalCents: 1_500_000, balanceDueCents: 1_500_000, depositsHeldCents: 0, withheldCents: 0, vatWithheldCents: 0 },
     ]);
     const other = await get(encoder, `/api/col/customers/${c.other}/open-items`);
     expect(other.jobOrders).toEqual([
-      { id: opened.jo2!.id, number: 'OBJO-000002', dueDate: '2026-10-05', totalCents: 1_800_000, balanceDueCents: 900_000, depositsHeldCents: 900_000 },
-      { id: opened.jo4!.id, number: 'OBJO-000004', dueDate: '2026-10-05', totalCents: 2_250_000, balanceDueCents: 2_250_000, depositsHeldCents: 0 },
+      { id: opened.jo2!.id, number: 'OBJO-000002', dueDate: '2026-10-05', totalCents: 1_800_000, balanceDueCents: 900_000, depositsHeldCents: 900_000, withheldCents: 0, vatWithheldCents: 0 },
+      { id: opened.jo4!.id, number: 'OBJO-000004', dueDate: '2026-10-05', totalCents: 2_250_000, balanceDueCents: 2_250_000, depositsHeldCents: 0, withheldCents: 0, vatWithheldCents: 0 },
     ]);
 
     const st = await get(accountant, `/api/rpt/customer-statement?customerId=${c.school}&from=${CUTOVER}&to=2026-10-31`);
