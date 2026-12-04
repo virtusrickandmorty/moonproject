@@ -128,7 +128,7 @@ describe('opening job order goldens (D8 step 2)', () => {
     });
     expect(jobOrdersOf(env.db, c.school)).toMatchObject([{ id: res.id, number: 'OBJO-000001', status: 'posted', dueDate: '2026-10-05', totalCents: 5_600_000 }]);
     expect((await encoder.get(`/api/col/customers/${c.school}/open-items`)).json().jobOrders).toEqual([
-      { id: res.id, number: 'OBJO-000001', dueDate: '2026-10-05', totalCents: 5_600_000, balanceDueCents: 2_800_000, depositsHeldCents: 2_800_000 },
+      { id: res.id, number: 'OBJO-000001', dueDate: '2026-10-05', totalCents: 5_600_000, balanceDueCents: 2_800_000, depositsHeldCents: 2_800_000, withheldCents: 0, vatWithheldCents: 0 },
     ]);
     expect((await encoder.get('/api/prd/board')).json()).toMatchObject([{ jobOrderId: res.id, number: 'OBJO-000001', stage: 'open', lineNo: 1, qty: 20 }]);
     const screen = (await owner.get('/api/acc/opening')).json();

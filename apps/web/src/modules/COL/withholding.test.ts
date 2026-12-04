@@ -4,7 +4,7 @@ import { cashPlaceId, createTestEnv, idem } from '../../../../server/test/helper
 import { runInvariants } from '../../../../server/src/engine/ledger/invariants.ts';
 import { withholdingLabels, type WithholdingProfile } from '../CUS/withholding.ts';
 import { cents } from './money.ts';
-import { WITHHOLDING_CHOICES, cashToReceive, emptyWithholding, paymentGross, suggestedWithholding, withholdingRows } from './withholding.ts';
+import { WITHHOLDING_CHOICES, cashToReceive, emptyWithholding, paymentGross, suggestedWithholding, wholeJobOrderWithholding, withholdingRows } from './withholding.ts';
 
 const profiles = Object.keys(withholdingLabels) as WithholdingProfile[];
 
@@ -118,5 +118,25 @@ describe('the money a withholding customer hands over (the owner\'s request, 26 
     expect(paymentGross('twa_services', 1_100_000, 1200)).toBe(1_120_000);
     expect(cashToReceive(100, 200, 0)).toBe(0);
     expect(WITHHOLDING_CHOICES.map(([p]) => p).sort()).toEqual(Object.keys(withholdingLabels).sort());
+  });
+});
+
+describe("tax on the whole job order (the owner's request, Dec 2026)", () => {
+  it('is the tax on each whole job order less what was withheld on it before, plus the tax on the quick sales paid', () => {
+    // ₱11,200 job order (₱10,000 before VAT), its downpayment paid with no tax: 1% of the whole is ₱100.
+    const jo = { totalCents: 1_120_000, withheldCents: 0, vatWithheldCents: 0 };
+    expect(wholeJobOrderWithholding('twa_goods', [jo], 0, 1200)).toEqual({ cwtCents: 10_000, atc: 'WC158', vatWithheldCents: 0 });
+    // ₱50 already withheld on its downpayment: ₱50 left; more than the whole already withheld: nothing, never below zero.
+    expect(wholeJobOrderWithholding('twa_goods', [{ ...jo, withheldCents: 5_000 }], 0, 1200)?.cwtCents).toBe(5_000);
+    expect(wholeJobOrderWithholding('twa_goods', [{ ...jo, withheldCents: 12_000 }], 0, 1200)?.cwtCents).toBe(0);
+    // A government buyer: 1% and 5% VAT, each less its own withheld before; a quick sale paid alongside keeps its own tax.
+    expect(wholeJobOrderWithholding('government', [{ ...jo, vatWithheldCents: 20_000 }], 112_000, 1200)).toEqual({ cwtCents: 11_000, atc: 'WC158', vatWithheldCents: 35_000 });
+    expect(wholeJobOrderWithholding('twa_services', [jo, jo], 0, 1200)).toMatchObject({ cwtCents: 40_000, atc: 'WC160' });
+    expect(wholeJobOrderWithholding('none', [jo], 0, 1200)).toBeUndefined();
+    // The form's rows: worked out on the whole job order instead of the ₱5,600 paid now; a hand edit still wins.
+    expect(withholdingRows(null, 'twa_goods', 560_000, 1200, { jobOrders: [jo], restCents: 0 })).toMatchObject({ amount: formatPesos(10_000), atc: 'WC158' });
+    expect(withholdingRows(null, 'twa_goods', 560_000, 1200)).toMatchObject({ amount: formatPesos(5_000) });
+    const typed = { ...emptyWithholding(), amount: '75.00' };
+    expect(withholdingRows(typed, 'twa_goods', 560_000, 1200, { jobOrders: [jo], restCents: 0 })).toBe(typed);
   });
 });

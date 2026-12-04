@@ -17,6 +17,7 @@ import { balanceDue, joLedger } from '../../JO/public.ts';
 import { collectionDoc, type CollectionInput } from '../doctypes/collection.ts';
 import { refundDoc } from '../doctypes/refund.ts';
 import { depositsHeld } from '../ledger.ts';
+import { withheldOn } from '../withheld.ts';
 
 let env: TestEnv;
 let encoder: Client;
@@ -327,9 +328,48 @@ describe('collection rules (PLAN E5, D4)', () => {
     const jo = await jobOrder(5_600_000);
     const w = (cwtCents: number, atc = 'WC158') => ({ ...pay(jo, 2_800_000), tenders: [{ cashPlaceId: CASH, amountCents: 2_800_000 - cwtCents }], withholding: { cwtCents, atc, certificate: 'received' } });
     expect(await issues(w(25_100))).toEqual([]);
-    expect(await issues(w(50_000))).toEqual(['CWT_EXPECTED']);
+    expect(await issues(w(75_000))).toEqual(['CWT_EXPECTED']);
+    expect(await issues(w(50_000))).toEqual([]); // 1% of the whole job order: its downpayment had no tax withheld
     expect(await issues(w(50_000, 'WC160'))).toEqual([]);
     expect(await issues(w(12_345, 'other'))).toEqual([]);
+  });
+
+  it('takes tax withheld on the whole job order when the downpayment had none, less what was withheld on it before (Dec 2026)', async () => {
+    // ₱11,200 job order: ₱10,000 before VAT, so 1% on the whole of it is ₱100.00; on the ₱5,600 balance alone ₱50.00.
+    const jo = await jobOrder(1_120_000);
+    expect((await collect(pay(jo, 560_000, '0301'), 560_000)).statusCode).toBe(200); // the downpayment, no tax withheld
+    const last = (cwtCents: number, crNumber = '0302') => ({ ...pay(jo, 560_000, crNumber), tenders: [{ cashPlaceId: CASH, amountCents: 560_000 - cwtCents }], withholding: { cwtCents, atc: 'WC158' as const, certificate: 'pending' as const } });
+    expect(await issues(last(10_000))).toEqual([]); // the whole job order
+    expect(await issues(last(5_000))).toEqual([]); // still fine on the payment alone
+    const off = (await encoder.post(`${COL}/preview`, { input: last(20_000) })).json().issues;
+    expect(off).toEqual([expect.objectContaining({ code: 'CWT_EXPECTED', message: 'Tax withheld under WC158 is usually ₱50.00 on this payment, or ₱100.00 on the whole job order less what was withheld on it before. Please check the 2307.' })]);
+    const r = await collect(last(10_000), 560_000);
+    expect(r.statusCode).toBe(200);
+    expect(linesOf(r.json().id)).toEqual([['1101', null, null, 550_000, 0], ['1410', c.school, null, 10_000, 0], ['2201', c.school, jo, 0, 560_000]]);
+    expect((await encoder.get(`/api/jo/orders/${jo}/status`)).json().money).toMatchObject({ balanceDueCents: 0 });
+    expect(withheldOn(env.db, jo)).toEqual({ cwtCents: 10_000, vatWithheldCents: 0 });
+    expect(withheldOn(env.db, jo, r.json().id)).toEqual({ cwtCents: 0, vatWithheldCents: 0 }); // the collection being edited is left out
+    noBrokenInvariants();
+
+    // Tax already withheld on the downpayment counts: ₱50 then, so ₱50 is left on the whole job order.
+    const jo2 = await jobOrder(1_120_000);
+    expect((await collect({ ...pay(jo2, 560_000, '0303'), tenders: [{ cashPlaceId: CASH, amountCents: 555_000 }], withholding: { cwtCents: 5_000, atc: 'WC158', certificate: 'pending' } }, 560_000)).statusCode).toBe(200);
+    const open = (await encoder.get(`/api/col/customers/${c.school}/open-items`)).json();
+    expect(open.jobOrders.find((j: { id: string }) => j.id === jo2)).toMatchObject({ totalCents: 1_120_000, balanceDueCents: 560_000, withheldCents: 5_000, vatWithheldCents: 0 });
+    const last2 = (cwtCents: number) => ({ ...pay(jo2, 560_000, '0304'), tenders: [{ cashPlaceId: CASH, amountCents: 560_000 - cwtCents }], withholding: { cwtCents, atc: 'WC158' as const, certificate: 'pending' as const } });
+    expect(await issues(last2(5_000))).toEqual([]);
+    expect(await issues(last2(10_000))).toEqual(['CWT_EXPECTED']); // that would withhold on the downpayment twice
+  });
+
+  it('shares the tax of a collection paid on two job orders by what each got, for the tax already withheld', async () => {
+    const [a, b] = [await jobOrder(1_120_000), await jobOrder(1_120_000)];
+    const r = await collect({ customerId: c.school, crNumber: '0311', applications: [{ jobOrderId: a, amountCents: 300_000 }, { jobOrderId: b, amountCents: 100_000 }],
+      tenders: [{ cashPlaceId: CASH, amountCents: 396_000 }], withholding: { cwtCents: 4_000, atc: 'other', certificate: 'pending' } }, 400_000);
+    expect(r.statusCode).toBe(200);
+    expect([withheldOn(env.db, a), withheldOn(env.db, b)]).toEqual([{ cwtCents: 3_000, vatWithheldCents: 0 }, { cwtCents: 1_000, vatWithheldCents: 0 }]);
+    // A cancelled collection no longer counts.
+    expect((await accountant.post(`${COL}/${r.json().id}/cancel`, { reason: 'Wrong customer' }, idem())).statusCode).toBe(200);
+    expect(withheldOn(env.db, a)).toEqual({ cwtCents: 0, vatWithheldCents: 0 });
   });
 
   it('warns when the VAT withheld is off 5% of the net by more than ₱1.00, and takes it only with CWT on the same 2307 (D4.6)', async () => {
@@ -393,7 +433,7 @@ describe('API rules', () => {
     expect((await encoder.get(`/api/col/customers/${c.school}/open-items`)).json()).toEqual({
       customerId: c.school,
       customerName: 'Moonlight Test School',
-      jobOrders: [{ id: b, number: 'JO-000002', dueDate: '2026-10-13', totalCents: 2_000_000, balanceDueCents: 2_000_000, depositsHeldCents: 0 }],
+      jobOrders: [{ id: b, number: 'JO-000002', dueDate: '2026-10-13', totalCents: 2_000_000, balanceDueCents: 2_000_000, depositsHeldCents: 0, withheldCents: 0, vatWithheldCents: 0 }],
       quickSales: [],
       unappliedCents: 0,
     });

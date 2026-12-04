@@ -277,7 +277,8 @@ export interface CustomerRow { id: string; code: string; display_name: string; i
 /** GET /api/col/customers/:id/open-items: what a customer can pay on. */
 export interface OpenItems {
   customerId: string; customerName: string; unappliedCents: number;
-  jobOrders: { id: string; number: string; dueDate: string; totalCents: number; balanceDueCents: number; depositsHeldCents: number }[];
+  /** withheldCents, vatWithheldCents: tax the customer already withheld on the job order (for tax on the whole job order). */
+  jobOrders: { id: string; number: string; dueDate: string; totalCents: number; balanceDueCents: number; depositsHeldCents: number; withheldCents: number; vatWithheldCents: number }[];
   quickSales: { id: string; number: string; invoiceNumber: string; businessDate: string; totalCents: number; openCents: number }[];
 }
 /** GET /api/col/customers/:id/refundable: money held that can be paid back. */
@@ -1417,7 +1418,7 @@ export function createApi(fetchImpl: Fetch = (url, init) => fetch(url, init)) {
     customerGroups: (id: string) => call<{ groups: CustomerGroup[] }>('GET', `/api/cus/customers/${encodeURIComponent(id)}`).then((r) => r.groups.filter((g) => g.is_active === 1)),
     /** Customers whose name or code has the words, every match up to `limit` (the pickers scroll through them all). */
     customers: (search: string, limit = 200) => call<CustomerRow[]>('GET', `/api/cus/customers?${new URLSearchParams({ search, limit: String(limit) })}`),
-    openItems: (customerId: string) => call<OpenItems>('GET', customer(customerId, 'open-items')),
+    openItems: (customerId: string, except?: string) => call<OpenItems>('GET', `${customer(customerId, 'open-items')}${except ? `?except=${encodeURIComponent(except)}` : ''}`),
     checksOnHand: () => call<ChecksOnHand>('GET', '/api/col/checks'),
     checksAtBank: () => call<CheckAtBank[]>('GET', '/api/col/checks/at-bank'),
     checkDepositPreview: (checks: CheckRef[], toCashPlaceId: number) => call<Preview>('POST', '/api/col/checks/deposit/preview', { checks, toCashPlaceId }),

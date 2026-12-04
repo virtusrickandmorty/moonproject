@@ -26,10 +26,36 @@ export function paymentGross(profile: WithholdingProfile, cashCents: number, vat
   }
 }
 
-/** Once edited (including clearing), the encoder's rows win until another customer is picked. */
-export function withholdingRows(manual: WithholdingRows | null, profile: WithholdingProfile, grossCents: number, vatBp: number): WithholdingRows {
+/** A job order paid on, for tax on the whole job order: its whole amount and the tax already withheld on it. */
+export interface WholeJobOrder { totalCents: number; withheldCents: number; vatWithheldCents: number }
+
+/**
+ * Tax on the whole job order (the owner's request, Dec 2026): a customer who paid the downpayment with no tax withheld
+ * withholds at the last payment on the whole job order. Each job order's tax on its whole amount, less what was withheld
+ * on it before (never below zero), plus the tax on the rest of the payment (quick sales), `restCents`. Matches the
+ * collection's check on the server (COL withheld.ts).
+ */
+export function wholeJobOrderWithholding(profile: WithholdingProfile, jobOrders: WholeJobOrder[], restCents: number, vatBp: number) {
+  if (profile === 'none' || jobOrders.length === 0) return undefined;
+  const parts = [
+    ...jobOrders.map((j) => ({ w: suggestedWithholding(profile, j.totalCents, vatBp), cwt: j.withheldCents, vat: j.vatWithheldCents })),
+    { w: suggestedWithholding(profile, restCents, vatBp), cwt: 0, vat: 0 },
+  ];
+  return {
+    cwtCents: parts.reduce((s, p) => s + Math.max(0, (p.w?.cwtCents ?? 0) - p.cwt), 0),
+    atc: suggestedWithholding(profile, 1, vatBp)!.atc,
+    vatWithheldCents: parts.reduce((s, p) => s + Math.max(0, (p.w?.vatWithheldCents ?? 0) - p.vat), 0),
+  };
+}
+
+/**
+ * Once edited (including clearing), the encoder's rows win until another customer is picked. `whole`: tax on the whole of
+ * these job orders instead of on the payment.
+ */
+export function withholdingRows(manual: WithholdingRows | null, profile: WithholdingProfile, grossCents: number, vatBp: number,
+  whole?: { jobOrders: WholeJobOrder[]; restCents: number }): WithholdingRows {
   if (manual) return manual;
-  const w = suggestedWithholding(profile, grossCents, vatBp);
+  const w = whole ? wholeJobOrderWithholding(profile, whole.jobOrders, whole.restCents, vatBp) : suggestedWithholding(profile, grossCents, vatBp);
   return w ? { amount: formatPesos(w.cwtCents), atc: w.atc, certificate: 'pending', vat: w.vatWithheldCents ? formatPesos(w.vatWithheldCents) : '' } : emptyWithholding();
 }
 

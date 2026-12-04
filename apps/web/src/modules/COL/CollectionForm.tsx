@@ -5,6 +5,8 @@
  * Tax withheld (the owner's request, 26 Oct 2026): the rate is picked with one tap (the customer's own by default), and once
  * what is paid on is set ("Pay the full balance" or typed), the money received fills in as that less the tax withheld,
  * until the encoder types the money received themselves.
+ * Tax on the whole job order (the owner's request, Dec 2026): when the downpayment was paid with no tax withheld, the last
+ * payment withholds on the whole job order, less what was withheld on it before; one tap picks that instead of what is paid now.
  * A check put in Checks on hand carries its number, bank and date; `?pdc=<id>` fills the form from a post-dated check
  * that is due (ACC-23): its customer, the check in Checks on hand, and its amount on its job orders, oldest due first.
  */
@@ -69,6 +71,7 @@ export function CollectionForm({ type, mode }: { type: DocTypeInfo; mode: FormMo
   const [certificate, setCertificate] = useState('pending');
   const [profile, setProfile] = useState<{ customerId: string; value: WithholdingProfile; vatBp: number } | null>(null);
   const [rate, setRate] = useState<WithholdingProfile | null>(null); // a rate picked on the form; null: the customer's own
+  const [onWhole, setOnWhole] = useState(false); // tax on the whole job order, not on what is paid now
   const [autoCash, setAutoCash] = useState<string | null>(null); // the money received this form last filled in
   const [typed, setTyped] = useState<Record<string, string> | null>(null); // null = apply oldest first
   const [settle, setSettle] = useState(false);
@@ -128,7 +131,7 @@ export function CollectionForm({ type, mode }: { type: DocTypeInfo; mode: FormMo
     setProfile(null);
     if (!customer) return;
     let stale = false;
-    api.openItems(customer.id).then((o) => { if (!stale) setOpen(o); }, (e: Error) => { if (!stale) fail(e); });
+    api.openItems(customer.id, mode.kind === 'edit' ? mode.id : undefined).then((o) => { if (!stale) setOpen(o); }, (e: Error) => { if (!stale) fail(e); });
     Promise.all([api.customerWithholding(customer.id), api.settings()]).then(([c, settings]) => {
       if (stale) return;
       const vatBp = settings.find((s) => s.key === 'tax.vat_rate_bp')?.current;
@@ -169,7 +172,12 @@ export function CollectionForm({ type, mode }: { type: DocTypeInfo; mode: FormMo
   const cashCents = sum(pay.tenders.map((t) => t.amountCents));
   const selectedCents = typed ? sum(items.map((i) => Math.max(0, cents(typed[i.key] ?? '') ?? 0))) : 0;
   const grossCents = selectedCents || (mine ? paymentGross(chosen, cashCents, mine.vatBp) : cashCents);
-  const cwt = { ...withholdingRows(manualCwt, chosen, grossCents, mine?.vatBp ?? 0), certificate };
+  // The job orders paid on, once set, for tax on the whole job order; the quick sales paid on keep the tax on what is paid.
+  const paidOn = (i: Item) => (typed ? Math.max(0, cents(typed[i.key] ?? '') ?? 0) : 0);
+  const wholeJos = open ? items.flatMap((i) => ('jobOrderId' in i.ref && paidOn(i) > 0 ? open.jobOrders.filter((j) => 'jobOrderId' in i.ref && j.id === i.ref.jobOrderId) : [])) : [];
+  const whole = onWhole && chosen !== 'none' && wholeJos.length > 0 ? { jobOrders: wholeJos, restCents: sum(items.filter((i) => 'saleId' in i.ref).map(paidOn)) } : undefined;
+  const withheldBefore = sum(wholeJos.map((j) => j.withheldCents + j.vatWithheldCents));
+  const cwt = { ...withholdingRows(manualCwt, chosen, grossCents, mine?.vatBp ?? 0, whole), certificate };
   const cwtCents = cents(cwt.amount);
   const vatWithheldCents = cents(cwt.vat);
   // What is paid on is set: the money the customer hands over is that less the tax withheld.
@@ -243,7 +251,7 @@ export function CollectionForm({ type, mode }: { type: DocTypeInfo; mode: FormMo
         {original && <Notice tone="info">When you record, {original.header.number} is cancelled and the replacement gets a new number. Reason: {reason}</Notice>}
         {error && <Notice>{error}</Notice>}
         <Panel title="Who paid">
-          <CustomerPicker value={customer} onChange={(c) => { setCustomer(c); setTyped(null); setCwt(null); setRate(null); setCertificate('pending'); }} />
+          <CustomerPicker value={customer} onChange={(c) => { setCustomer(c); setTyped(null); setCwt(null); setRate(null); setOnWhole(false); setCertificate('pending'); }} />
         </Panel>
         <Panel title="What is it for?">
           {!customer && <p className="text-sm text-slate-500">Pick the customer to see what they can pay on.</p>}
@@ -286,6 +294,27 @@ export function CollectionForm({ type, mode }: { type: DocTypeInfo; mode: FormMo
                   );
                 })}
               </div>
+              {chosen !== 'none' && wholeJos.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-sm text-slate-700">Work out the tax on</p>
+                  <div role="radiogroup" aria-label="Work out the tax on" className="flex flex-wrap gap-2">
+                    {([[false, 'What is paid now'], [true, 'The whole job order']] as const).map(([v, words]) => {
+                      const picked = !manualCwt && onWhole === v;
+                      return (
+                        <button key={words} type="button" role="radio" aria-checked={picked} onClick={() => { setOnWhole(v); setCwt(null); }}
+                          className={`rounded-full px-3 py-1.5 text-sm ring-1 ${picked ? 'bg-indigo-600 font-medium text-white ring-indigo-600' : 'bg-white text-slate-700 ring-slate-300 hover:bg-indigo-50'}`}>
+                          {words}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    {onWhole
+                      ? `Tax on the whole of ${wholeJos.map((j) => j.number).join(', ')} (${formatPesos(sum(wholeJos.map((j) => j.totalCents)))})${withheldBefore > 0 ? `, less ${formatPesos(withheldBefore)} withheld on it before` : ''}.`
+                      : 'Pick "The whole job order" when the downpayment was paid with no tax withheld.'}
+                  </p>
+                </div>
+              )}
               {manualCwt && <p className="text-xs text-slate-500">The tax withheld is typed by hand below. Pick a rate to work it out again.</p>}
               {toReceive !== null && (cwtCents || vatWithheldCents) ? (
                 <p className="rounded-lg bg-indigo-50 p-3 text-sm text-indigo-900">
@@ -307,7 +336,7 @@ export function CollectionForm({ type, mode }: { type: DocTypeInfo; mode: FormMo
           <PrintedDateField label="Date on the CR" value={printed.text} onChange={printed.setText} />
         </Panel>
         <Exception title="Customer withheld tax (2307)" active={!!cwt.amount.trim() && Number(cwt.amount.replaceAll(',', '')) !== 0 || !!cwt.vat.trim() && Number(cwt.vat.replaceAll(',', '')) !== 0 || !!cwt.atc || certificate !== 'pending'}>
-          {mine && chosen !== 'none' && grossCents > 0 && manualCwt === null && <p className="text-sm text-slate-600">Worked out at {WITHHOLDING_CHOICES.find(([p]) => p === chosen)?.[1]} of the amount less VAT; change it to match the 2307</p>}
+          {mine && chosen !== 'none' && grossCents > 0 && manualCwt === null && <p className="text-sm text-slate-600">Worked out at {WITHHOLDING_CHOICES.find(([p]) => p === chosen)?.[1]} of {whole ? 'the whole job order' : 'the amount'} less VAT{whole && withheldBefore > 0 ? ', less the tax withheld on it before' : ''}; change it to match the 2307</p>}
           <div className="grid gap-3 sm:grid-cols-4">
             <Field label="Amount withheld" hint="As written on the 2307">
               <input inputMode="decimal" placeholder="0.00" className={`${inputClass} text-right tabular-nums`} value={cwt.amount} onChange={(e) => setCwt({ ...cwt, amount: e.target.value })} />
